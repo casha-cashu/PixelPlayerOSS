@@ -50,6 +50,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +68,7 @@ import com.lostf1sh.pixelplayeross.presentation.components.ShimmerBox
 import androidx.compose.ui.res.stringResource
 import com.lostf1sh.pixelplayeross.R
 import com.lostf1sh.pixelplayeross.presentation.components.SmartImage
+import com.lostf1sh.pixelplayeross.presentation.components.SwipeToQueueBox
 
 @Immutable
 private data class EnhancedSongAnimationTarget(
@@ -117,6 +119,7 @@ private class HighlightMorphShape(
  * @param isSelected Whether this item is selected in multi-selection mode
  * @param isSelectionMode Whether multi-selection mode is active
  * @param onLongPress Callback for long press gesture (activates selection)
+ * @param onSwipeToQueue Called when the row is swiped towards the end edge; null disables the swipe
  * @param onMoreOptionsClick Callback for more options button
  * @param onClick Callback for tap gesture
  */
@@ -137,6 +140,7 @@ fun EnhancedSongListItem(
     isSelectionMode: Boolean = false,
     showMoreOptionsButton: Boolean = true,
     onLongPress: () -> Unit = {},
+    onSwipeToQueue: (() -> Unit)? = null,
     onMoreOptionsClick: (Song) -> Unit,
     onClick: () -> Unit
 ) {
@@ -276,9 +280,13 @@ fun EnhancedSongListItem(
                 )
             }
         }
-    } else {
+    } else SwipeToQueueBox(
+        // A swipe would fight the selection gestures.
+        onSwipe = onSwipeToQueue?.takeUnless { isSelectionMode },
+        modifier = modifier
+    ) { rowModifier ->
         Surface(
-            modifier = modifier
+            modifier = rowModifier
                 .fillMaxWidth()
                 .scale(selectionScale)
                 .clip(surfaceShape)
@@ -295,6 +303,7 @@ fun EnhancedSongListItem(
                 )
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
+                    if (isSelectionMode) selected = isSelected
                     onClick {
                         if (isSelectionMode) {
                             onLongPress()

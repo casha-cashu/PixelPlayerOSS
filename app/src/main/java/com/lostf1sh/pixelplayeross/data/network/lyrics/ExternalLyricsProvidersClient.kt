@@ -9,8 +9,9 @@ import com.lostf1sh.pixelplayeross.utils.TtmlLyricsParser
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -55,7 +56,25 @@ class ExternalLyricsProvidersClient @Inject constructor(
         private const val MAX_SCRIPT_BYTES = 8 * 1024 * 1024
         private const val MAX_DURATION_DIFF_SEC = 5.0
         private const val MAX_APPLE_CANDIDATES = 2
-        private const val PROVIDER_BATCH_TIMEOUT_MS = 9_000L
+        private const val AUTO_PROVIDER_BATCH_TIMEOUT_MS = 3_200L
+        private const val PICKER_PROVIDER_BATCH_TIMEOUT_MS = 4_800L
+        private const val SYNCED_HEDGE_WAIT_MS = 900L
+
+        const val PROVIDER_ID_LRCLIB = "lrclib"
+        const val PROVIDER_ID_BETTER_LYRICS = "better_lyrics"
+        const val PROVIDER_ID_LYRICS_PLUS = "lyricsplus"
+        const val PROVIDER_ID_BINIMUM = "binimum"
+        const val PROVIDER_ID_LRCMUX = "lrcmux"
+        const val PROVIDER_ID_PAXSENIX = "paxsenix"
+
+        val DEFAULT_ENABLED_PROVIDER_IDS = setOf(
+            PROVIDER_ID_LRCLIB,
+            PROVIDER_ID_BETTER_LYRICS,
+            PROVIDER_ID_LYRICS_PLUS,
+            PROVIDER_ID_BINIMUM,
+            PROVIDER_ID_LRCMUX,
+            PROVIDER_ID_PAXSENIX
+        )
 
         private val AUDIO_EXT_REGEX = Regex("""\.(mp3|m4a|flac|ogg|oga|opus|wav|aac|alac|wma)$""", RegexOption.IGNORE_CASE)
         private val DECORATION_REGEX = Regex(
@@ -69,14 +88,16 @@ class ExternalLyricsProvidersClient @Inject constructor(
 
     private val client: OkHttpClient by lazy {
         okHttpClient.newBuilder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
     @Volatile
     private var cachedAppleToken: String? = null
+    @Volatile
+    private var appleTokenWarmupStarted: Boolean = false
     private val appleTokenLock = Any()
 
     internal data class CleanQuery(
@@ -86,7 +107,11 @@ class ExternalLyricsProvidersClient @Inject constructor(
         val durationSec: Int
     )
 
-    suspend fun searchForSong(song: Song): List<LrcLibResponse> = withContext(Dispatchers.IO) {
+    suspend fun searchForSong(
+        song: Song,
+        fastAutoMode: Boolean = false,
+        enabledProviderIds: Set<String> = DEFAULT_ENABLED_PROVIDER_IDS
+    ): List<LrcLibResponse> = withContext(Dispatchers.IO) {
         val query = buildQuery(
             rawTitle = song.title,
             rawArtist = song.displayArtist,
@@ -94,10 +119,14 @@ class ExternalLyricsProvidersClient @Inject constructor(
             durationMs = song.duration
         ) ?: return@withContext emptyList()
 
-        fetchFromAllProviders(query)
+        fetchFromAllProviders(query, fastAutoMode = fastAutoMode, enabledProviderIds = enabledProviderIds)
     }
 
-    suspend fun searchByQuery(title: String, artist: String?): List<LrcLibResponse> = withContext(Dispatchers.IO) {
+    suspend fun searchByQuery(
+        title: String,
+        artist: String?,
+        enabledProviderIds: Set<String> = DEFAULT_ENABLED_PROVIDER_IDS
+    ): List<LrcLibResponse> = withContext(Dispatchers.IO) {
         val query = buildQuery(
             rawTitle = title,
             rawArtist = artist.orEmpty(),
@@ -105,19 +134,63 @@ class ExternalLyricsProvidersClient @Inject constructor(
             durationMs = 0L
         ) ?: return@withContext emptyList()
 
-        fetchFromAllProviders(query)
+        fetchFromAllProviders(query, fastAutoMode = false, enabledProviderIds = enabledProviderIds)
     }
 
-    private suspend fun fetchFromAllProviders(query: CleanQuery): List<LrcLibResponse> = coroutineScope {
-        withTimeoutOrNull(PROVIDER_BATCH_TIMEOUT_MS) {
-            listOf(
-                async { safeFetch("Better Lyrics") { fetchBetterLyrics(query) } },
-                async { safeFetch("LyricsPlus") { fetchLyricsPlus(query) } },
-                async { safeFetch("Binimum") { fetchBinimum(query) } },
-                async { safeFetch("LRCMUX") { fetchLrcmux(query) } },
-                async { safeFetch("Paxsenix") { fetchPaxsenix(query) } }
-            ).awaitAll().filterNotNull()
-        }.orEmpty()
+    private suspend fun fetchFromAllProviders(
+        query: CleanQuery,
+        fastAutoMode: Boolean,
+        enabledProviderIds: Set<String>
+    ): List<LrcLibResponse> = coroutineScope {
+        val allFetchers: List<Triple<String, String, () -> LrcLibResponse?>> = listOf(
+            Triple(PROVIDER_ID_BETTER_LYRICS, "Better Lyrics") { fetchBetterLyrics(query) },
+            Triple(PROVIDER_ID_LYRICS_PLUS, "LyricsPlus") { fetchLyricsPlus(query) },
+            Triple(PROVIDER_ID_BINIMUM, "Binimum") { fetchBinimum(query) },
+            Triple(PROVIDER_ID_LRCMUX, "LRCMUX") { fetchLrcmux(query) },
+            Triple(PROVIDER_ID_PAXSENIX, "Paxsenix") { fetchPaxsenix(query, allowHeavyTokenFetch = !fastAutoMode) }
+        )
+        val fetchers = allFetchers
+            .filter { (id, _, _) -> id in enabledProviderIds }
+            .map { (_, name, block) -> name to block }
+        if (fetchers.isEmpty()) return@coroutineScope emptyList()
+
+        val channel = Channel<LrcLibResponse?>(capacity = fetchers.size)
+        val jobs = fetchers.map { (name, block) ->
+            launch(Dispatchers.IO) {
+                channel.trySend(safeFetch(name, block))
+            }
+        }
+
+        val collected = ArrayList<LrcLibResponse>(fetchers.size)
+        val deadline = System.currentTimeMillis() + if (fastAutoMode) AUTO_PROVIDER_BATCH_TIMEOUT_MS else PICKER_PROVIDER_BATCH_TIMEOUT_MS
+        var syncedDeadline: Long? = null
+
+        var completed = 0
+        while (completed < fetchers.size) {
+            val activeDeadline = listOfNotNull(deadline, syncedDeadline).min()
+            val remainingMs = activeDeadline - System.currentTimeMillis()
+            if (remainingMs <= 0L) break
+
+            val received = withTimeoutOrNull(remainingMs) { channel.receiveCatching() } ?: break
+            completed++
+            val item = received.getOrNull()
+            if (item != null) {
+                collected.add(item)
+                if (fastAutoMode) {
+                    if (item.hasWordSyncedContent) {
+                        // Fast path already has a verified word-synced track; wait at most a tiny window
+                        // for any sibling already finishing in flight.
+                        syncedDeadline = minOf(deadline, System.currentTimeMillis() + 200L)
+                    } else if (item.hasSyncedContent && syncedDeadline == null) {
+                        syncedDeadline = minOf(deadline, System.currentTimeMillis() + SYNCED_HEDGE_WAIT_MS)
+                    }
+                }
+            }
+        }
+
+        jobs.forEach { it.cancel() }
+        channel.close()
+        collected
     }
 
     private inline fun safeFetch(provider: String, block: () -> LrcLibResponse?): LrcLibResponse? {
@@ -477,10 +550,10 @@ class ExternalLyricsProvidersClient @Inject constructor(
         )
     }
 
-    private fun fetchPaxsenix(query: CleanQuery): LrcLibResponse? {
+    private fun fetchPaxsenix(query: CleanQuery, allowHeavyTokenFetch: Boolean = true): LrcLibResponse? {
         if (query.artist.isBlank()) return null
         val searchTerm = "${query.title.replace(PARENTHESES_REGEX, "")} ${query.artist}".trim()
-        val songs = searchAppleCatalog(searchTerm) ?: return null
+        val songs = searchAppleCatalog(searchTerm, allowHeavyTokenFetch = allowHeavyTokenFetch) ?: return null
 
         var best: LrcLibResponse? = null
         var tried = 0
@@ -588,7 +661,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
 
     // region Apple Music Token & HTTP helpers
 
-    private fun searchAppleCatalog(term: String): JSONArray? {
+    private fun searchAppleCatalog(term: String, allowHeavyTokenFetch: Boolean = true): JSONArray? {
         val url = Uri.parse(APPLE_SEARCH_URL).buildUpon()
             .appendQueryParameter("term", term)
             .appendQueryParameter("types", "songs")
@@ -598,7 +671,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
             .build()
             .toString()
 
-        val token = getAppleToken(forceRefresh = false) ?: return null
+        val token = getAppleToken(forceRefresh = false, allowNetworkFetch = allowHeavyTokenFetch) ?: return null
         val headers = arrayOf(
             "Authorization" to "Bearer $token",
             "Origin" to "https://music.apple.com",
@@ -607,7 +680,8 @@ class ExternalLyricsProvidersClient @Inject constructor(
 
         var body = httpGetTextOrNullOnUnauthorized(url, accept = "application/json", userAgent = BROWSER_USER_AGENT, extraHeaders = headers)
         if (body == null) {
-            val refreshed = getAppleToken(forceRefresh = true) ?: return null
+            if (!allowHeavyTokenFetch) return null
+            val refreshed = getAppleToken(forceRefresh = true, allowNetworkFetch = true) ?: return null
             val retryHeaders = arrayOf(
                 "Authorization" to "Bearer $refreshed",
                 "Origin" to "https://music.apple.com",
@@ -622,7 +696,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
             ?.optJSONArray("data")
     }
 
-    private fun getAppleToken(forceRefresh: Boolean): String? {
+    private fun getAppleToken(forceRefresh: Boolean, allowNetworkFetch: Boolean = true): String? {
         val existing = cachedAppleToken
         if (!forceRefresh && existing != null) return existing
 
@@ -640,6 +714,14 @@ class ExternalLyricsProvidersClient @Inject constructor(
                         return saved
                     }
                 }
+            }
+
+            if (!allowNetworkFetch) {
+                if (!appleTokenWarmupStarted) {
+                    appleTokenWarmupStarted = true
+                    Thread { runCatching { getAppleToken(forceRefresh = false, allowNetworkFetch = true) } }.start()
+                }
+                return null
             }
 
             val html = httpGetText(APPLE_WEB_URL, accept = "text/html", userAgent = BROWSER_USER_AGENT) ?: return null

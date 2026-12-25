@@ -139,7 +139,9 @@ data class SettingsUiState(
     val replayGainUseAlbumGain: Boolean = false,
     val geminiApiKey: String? = null,
     val geminiLyricsEnabled: Boolean = false,
-    val geminiModel: String = com.lostf1sh.pixelplayeross.data.network.gemini.GeminiLyricsClient.DEFAULT_MODEL
+    val geminiModel: String = com.lostf1sh.pixelplayeross.data.network.gemini.GeminiLyricsClient.DEFAULT_MODEL,
+    val enabledOnlineLyricsProviders: Set<String> =
+        com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.DEFAULT_ENABLED_PROVIDER_IDS
 )
 
 data class FailedSongInfo(
@@ -294,6 +296,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             userPreferencesRepository.geminiModelFlow.collect { model ->
                 _uiState.update { it.copy(geminiModel = model) }
+            }
+        }
+
+        viewModelScope.launch {
+            userPreferencesRepository.enabledOnlineLyricsProvidersFlow.collect { providers ->
+                _uiState.update { it.copy(enabledOnlineLyricsProviders = providers) }
             }
         }
 
@@ -889,6 +897,12 @@ class SettingsViewModel @Inject constructor(
     fun setGeminiModel(model: String) {
         viewModelScope.launch {
             userPreferencesRepository.setGeminiModel(model)
+        }
+    }
+
+    fun setOnlineLyricsProviderEnabled(providerId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            userPreferencesRepository.setOnlineLyricsProviderEnabled(providerId, enabled)
         }
     }
 

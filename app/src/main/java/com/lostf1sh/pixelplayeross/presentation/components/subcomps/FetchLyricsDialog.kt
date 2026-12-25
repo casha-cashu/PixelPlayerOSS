@@ -318,9 +318,17 @@ private fun PickResultContent(
         }
 
         item {
+            val providers = results.map {
+                com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(it.record.providerName)
+            }.distinct()
+            val sourcesLabel = providers.joinToString(" · ")
+                .ifBlank { stringResource(R.string.lyrics_online_sources_label) }
+            val singleUri = providers.singleOrNull()
+                ?.let { com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderUri(it) }
             ProviderText(
                 providerText = stringResource(R.string.lyrics_provided_by),
-                uri = stringResource(R.string.lrclib_uri),
+                uri = singleUri,
+                providerName = sourcesLabel,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp)
             )
@@ -390,9 +398,16 @@ private fun ResultItemCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val isWordSynced = result.lyrics.synced?.let { syncedLines ->
+                        syncedLines.any { line ->
+                            (line.words?.let { w -> w.size >= 2 && w.map { it.time }.distinct().size >= 2 } == true) ||
+                                (line.background?.words?.let { w -> w.size >= 2 && w.map { it.time }.distinct().size >= 2 } == true)
+                        }
+                    } ?: result.record.hasWordSyncedContent
+                    val providerLabel = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(result.record.providerName)
                     if (hasSyncedLyrics) {
-                        val badgeLabel = if (result.record.hasWordSyncedContent) {
-                            "Word Synced"
+                        val badgeLabel = if (isWordSynced) {
+                            stringResource(R.string.lyrics_word_synced_badge)
                         } else {
                             stringResource(R.string.lyrics_synced_badge)
                         }
@@ -408,6 +423,19 @@ private fun ResultItemCard(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Text(
+                            text = providerLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
                     }
                 }
                 Text(

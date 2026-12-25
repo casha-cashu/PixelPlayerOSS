@@ -289,8 +289,12 @@ class LyricsStateHolder @Inject constructor(
      */
     fun acceptLyricsSearchResult(result: LyricsSearchResult, currentSong: Song) {
         scope?.launch {
+            val remoteLyrics = result.lyrics.copy(
+                areFromRemote = true,
+                remoteProvider = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(result.record.providerName)
+            )
             val enriched = withContext(Dispatchers.IO) {
-                musicRepository.enrichLyricsWithGemini(currentSong, result.lyrics)
+                musicRepository.enrichLyricsWithGemini(currentSong, remoteLyrics)
             }
             _searchUiState.value = LyricsSearchUiState.Success(enriched)
 
@@ -300,6 +304,7 @@ class LyricsStateHolder @Inject constructor(
 
             val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(currentSong, result.rawLyrics)
             val updatedSong = currentSong.withPersistedLyrics(result.rawLyrics, refreshedAlbumArtUri)
+            musicRepository.cacheLyrics(updatedSong, enriched)
 
             _songUpdates.emit(updatedSong to enriched)
         }

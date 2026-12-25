@@ -248,6 +248,7 @@ constructor(
         val LYRICS_SOURCE_PREFERENCE = stringPreferencesKey("lyrics_source_preference")
         val AUTO_SCAN_LRC_FILES = booleanPreferencesKey("auto_scan_lrc_files")
         val EXTERNAL_LYRICS_ENABLED = booleanPreferencesKey("external_lyrics_enabled")
+        val ENABLED_ONLINE_LYRICS_PROVIDERS = stringSetPreferencesKey("enabled_online_lyrics_providers")
         val EXTERNAL_ARTIST_IMAGES_ENABLED = booleanPreferencesKey("external_artist_images_enabled")
 
         val ALBUM_ART_QUALITY = stringPreferencesKey("album_art_quality")
@@ -816,6 +817,21 @@ constructor(
     val geminiModelFlow: Flow<String> = dataStore.data.map { preferences ->
         val raw = preferences[PreferencesKeys.GEMINI_MODEL]
         com.lostf1sh.pixelplayeross.data.network.gemini.GeminiLyricsClient.normalizeModelName(raw)
+    }
+
+    val enabledOnlineLyricsProvidersFlow: Flow<Set<String>> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.ENABLED_ONLINE_LYRICS_PROVIDERS]
+            ?: com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.DEFAULT_ENABLED_PROVIDER_IDS
+    }
+
+    suspend fun setOnlineLyricsProviderEnabled(providerId: String, enabled: Boolean) {
+        dataStore.edit { preferences ->
+            val current = (preferences[PreferencesKeys.ENABLED_ONLINE_LYRICS_PROVIDERS]
+                ?: com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.DEFAULT_ENABLED_PROVIDER_IDS)
+                .toMutableSet()
+            if (enabled) current.add(providerId) else current.remove(providerId)
+            preferences[PreferencesKeys.ENABLED_ONLINE_LYRICS_PROVIDERS] = current
+        }
     }
 
     suspend fun setGeminiModel(model: String) {

@@ -3,7 +3,10 @@ package com.lostf1sh.pixelplayeross.data.network.lyrics
 import android.content.Context
 import com.google.common.truth.Truth.assertThat
 import com.google.gson.Gson
+import com.lostf1sh.pixelplayeross.data.model.hasRealWordTimings
 import com.lostf1sh.pixelplayeross.utils.LyricsUtils
+import com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName
+import com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderUri
 import io.mockk.mockk
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Test
@@ -121,5 +124,34 @@ class ExternalLyricsProvidersClientTest {
         val parsed = LyricsUtils.parseLyrics(response.syncedLyrics)
         assertThat(parsed.synced!!.single().line).isEqualTo("Hello there")
         assertThat(parsed.synced!!.single().words).hasSize(3)
+    }
+
+    @Test
+    fun `single timing tag per line is not reported as word synced`() {
+        val fakeWordSynced = LrcLibResponse(
+            id = 42,
+            name = "Line Track",
+            artistName = "Singer",
+            albumName = "Album",
+            duration = 180.0,
+            plainLyrics = null,
+            syncedLyrics = "[00:10.00]<00:10.00>This whole line moves at once<00:14.00>",
+            providerName = "LRCLIB"
+        )
+
+        assertThat(fakeWordSynced.hasWordSyncedContent).isFalse()
+        assertThat(fakeWordSynced.hasSyncedContent).isTrue()
+        val parsed = LyricsUtils.parseLyrics(fakeWordSynced.syncedLyrics)
+        assertThat(parsed.synced).hasSize(1)
+        assertThat(parsed.synced!!.hasRealWordTimings()).isFalse()
+    }
+
+    @Test
+    fun `provider resolution returns exact source name and url`() {
+        assertThat(resolveLyricsProviderName(null)).isEqualTo("LRCLIB")
+        assertThat(resolveLyricsProviderName("Better Lyrics")).isEqualTo("Better Lyrics")
+        assertThat(resolveLyricsProviderUri("Better Lyrics")).isEqualTo("https://lyrics-api.boidu.dev/")
+        assertThat(resolveLyricsProviderUri("Apple Music · Paxsenix")).isEqualTo("https://lyrics.paxsenix.org/")
+        assertThat(resolveLyricsProviderUri("LRCMUX · musixmatch")).isEqualTo("https://lrcmux.dev/")
     }
 }

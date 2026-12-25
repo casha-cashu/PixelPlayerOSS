@@ -1,11 +1,11 @@
 <resources>
-    <string name="app_name" translatable="false">PixelPlayerOSS</string>
+    <string name="app_name" translatable="false">PixelPlayer Unbound</string>
     <string name="app_name_change_title">App Name Change</string>
-    <string name="app_name_change_message">This app is now PixelPlayerOSS. Keep playing!</string>
+    <string name="app_name_change_message">This fork is PixelPlayer Unbound. Keep playing!</string>
     <string name="do_not_show_again">Do not show again</string>
     <string name="dismiss">Dismiss</string>
     <string name="all_files_access_title">Special Permission Required</string>
-    <string name="all_files_access_description">To edit song metadata (.mp3 files), PixelPlayerOSS needs special access to all files. This allows us to modify track tags directly. Please grant this permission on the next screen to enable metadata editing.</string>
+    <string name="all_files_access_description">To edit song metadata (.mp3 files), PixelPlayer Unbound needs special access to all files. This allows us to modify track tags directly. Please grant this permission on the next screen to enable metadata editing.</string>
     <string name="grant_permission_button">Grant Permission</string>
     <string name="error">Error</string>
     <string name="ok">OK</string>
@@ -39,6 +39,8 @@
     <string name="lyrics">Lyrics</string>
     <string name="loading_lyrics">Loading lyrics…</string>
     <string name="lyrics_provided_by">Lyrics provided by</string>
+    <string name="lyrics_online_sources_label">Online providers</string>
+    <string name="lyrics_word_synced_badge">Word Synced</string>
     <string name="lrclib_uri" translatable="false">https://lrclib.net/</string>
     <string name="lyrics_not_found">Lyrics not found</string>
     <string name="search_lyrics_online_prompt">Would you like to search for lyrics online?</string>
@@ -333,5 +335,50 @@
     <string name="dialog_gemini_model_custom_hint">Or enter custom model name…</string>
     <string name="gemini_model_fastest">Fastest</string>
     <string name="gemini_model_balanced">Balanced</string>
+
+    <string name="search_mode_library">Library</string>
+    <string name="search_mode_deezload">DeezLoad</string>
+    <string name="search_mode_deezload_active">DeezLoad (%1$d)</string>
+    <string name="deezload_header_title">DeezLoad (@deezload2bot)</string>
+    <string name="deezload_status_connected">Connected · %1$s</string>
+    <string name="deezload_status_connecting">Connecting to Telegram…</string>
+    <string name="deezload_status_needs_creds">Enter Telegram API keys below</string>
+    <string name="deezload_status_needs_login">Sign in with Telegram below</string>
+    <string name="deezload_bulk_button">Bulk</string>
+    <string name="deezload_settings_cd">DeezLoad Settings</string>
+    <string name="deezload_kind_tracks">Tracks</string>
+    <string name="deezload_kind_albums">Albums</string>
+    <string name="deezload_kind_playlists">Playlists</string>
+    <string name="deezload_kind_artists">Artists</string>
+    <string name="deezload_selected_count">%1$d selected</string>
+    <string name="deezload_select_all">All</string>
+    <string name="deezload_download_selected">Download</string>
+    <string name="deezload_added_to_queue">Added %1$d item(s) to DeezLoad queue</string>
+    <string name="deezload_direct_link_title">Music link detected</string>
+    <string name="deezload_queue_title">Download Queue (%1$d)</string>
+    <string name="deezload_clear_done">Clear finished</string>
+    <string name="deezload_send_raw_to_bot">Send query directly to @deezload2bot</string>
+    <string name="deezload_telegram_setup_title">Telegram Session for @deezload2bot</string>
+    <string name="deezload_creds_hint">Saved once on device. Create an API ID &amp; Hash at my.telegram.org/apps (no server required).</string>
+    <string name="deezload_continue">Continue</string>
+    <string name="deezload_phone_hint">Enter your Telegram phone number (international format, e.g. +7…).</string>
+    <string name="deezload_phone_label">Phone number</string>
+    <string name="deezload_send_code">Send Code</string>
+    <string name="deezload_code_hint">Enter the confirmation code sent to your Telegram app or SMS.</string>
+    <string name="deezload_code_label">Verification code</string>
+    <string name="deezload_verify_code">Verify Code</string>
+    <string name="deezload_2fa_hint_prefix">Hint: %1$s</string>
+    <string name="deezload_2fa_label">2FA Password</string>
+    <string name="deezload_unlock">Unlock</string>
+    <string name="deezload_reset_credentials">Reset API / Session</string>
+    <string name="deezload_empty_title">Search Deezer &amp; Download via Telegram</string>
+    <string name="deezload_empty_body">Type a song, album, artist, or paste Deezer/Spotify links above. Or tap Bulk to enqueue multiple tracks, albums, or playlists at once. Saved to Music/DeezLoad.</string>
+    <string name="deezload_settings_title">@deezload2bot Settings</string>
+    <string name="deezload_quality_section">Audio Quality</string>
+    <string name="deezload_zip_naming_section">ZIP Track Naming Format</string>
+    <string name="deezload_logout">Log Out</string>
+    <string name="deezload_bulk_dialog_title">Bulk Download Queue</string>
+    <string name="deezload_bulk_dialog_hint">Paste Deezer or Spotify links, or track names (one per line):</string>
+    <string name="deezload_bulk_enqueue">Queue All</string>
 
 </resources>

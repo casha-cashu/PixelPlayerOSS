@@ -123,11 +123,22 @@ private data class Contributor(
     val contributions: Int? = null,
 )
 
+private val ForkMaintainer = Contributor(
+    id = "casha-cashu",
+    displayName = "PixelPlayer Unbound (@casha-cashu)",
+    role = "Unbound Fork Maintainer",
+    detail = "Unrestricted OSS fork: Gemini AI lyrics (Helium / Hydrogen / 3.8 Flash), 6x word-synced providers, fast adaptive palettes & Telegram DeezLoad downloader.",
+    badge = "Unbound Edition",
+    avatarUrl = "https://github.com/casha-cashu.png",
+    iconRes = R.drawable.round_developer_board_24,
+    githubUrl = "https://github.com/casha-cashu/PixelPlayerOSS",
+)
+
 private val CoreMaintainer = Contributor(
     id = "lostf1sh",
     displayName = "@lostf1sh",
-    role = "FOSS Maintainer",
-    detail = "Maintains PixelPlayerOSS. GitHub and Telegram: @lostf1sh.",
+    role = "FOSS Upstream Maintainer",
+    detail = "Maintains upstream PixelPlayerOSS. GitHub and Telegram: @lostf1sh.",
     avatarUrl = "https://github.com/lostf1sh.png",
     iconRes = R.drawable.round_developer_board_24,
     githubUrl = "https://github.com/lostf1sh",
@@ -146,11 +157,12 @@ private val NonFossMaintainer = Contributor(
 )
 
 private val AboutMaintainers = listOf(
+    ForkMaintainer,
     CoreMaintainer,
     NonFossMaintainer,
 )
 
-private const val SourceRepoUrl = "https://github.com/lostf1sh/PixelPlayerOSS"
+private const val SourceRepoUrl = "https://github.com/casha-cashu/PixelPlayerOSS"
 private const val FDroidUrl = "https://f-droid.org/packages/com.lostf1sh.pixelplayeross/"
 private const val SponsorUrl = "https://github.com/sponsors/lostf1sh"
 
@@ -327,6 +339,35 @@ fun AboutScreen(
                         .padding(horizontal = 16.dp)
                         .padding(top = 12.dp),
                 )
+            }
+
+            item(key = "unbound_edition_card") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 12.dp),
+                    shape = AbsoluteSmoothCornerShape(26.dp, 60),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    tonalElevation = 2.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.about_unbound_card_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = stringResource(R.string.about_unbound_card_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+                        )
+                    }
+                }
             }
 
             item(key = "project_title") {

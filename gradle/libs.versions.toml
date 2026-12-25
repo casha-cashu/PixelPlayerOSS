@@ -18,6 +18,7 @@ hiltAndroid = "2.60.1"
 hiltNavigationCompose = "1.4.0"
 ktor = "3.5.2"
 kotlin = "2.4.10"
+tdlibAndroid = "0.1.6"
 coreKtx = "1.19.0"
 junit = "4.13.2"
 junitVersion = "1.3.0"
@@ -183,6 +184,8 @@ truth = { group = "com.google.truth", name = "truth", version.ref = "truth" }
 org-json = { group = "org.json", name = "json", version.ref = "orgJson" }
 snakeyaml = { group = "org.yaml", name = "snakeyaml", version.ref = "snakeYaml" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinx-coroutines" }
+tdlib-core = { group = "io.github.tdlib-android", name = "core", version.ref = "tdlibAndroid" }
+tdlib-ktx = { group = "io.github.tdlib-android", name = "ktx", version.ref = "tdlibAndroid" }
 
 
 

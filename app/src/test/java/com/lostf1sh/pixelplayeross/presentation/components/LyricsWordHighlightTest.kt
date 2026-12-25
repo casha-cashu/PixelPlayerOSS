@@ -225,4 +225,80 @@ class LyricsWordHighlightTest {
         assertFalse(hasMultipleVoices(listOf(SyncedLine(0, "a"), SyncedLine(1, "b", voice = 2))))
         assertTrue(hasMultipleVoices(listOf(SyncedLine(0, "a", voice = 1), SyncedLine(1, "b"), SyncedLine(2, "c", voice = 2))))
     }
+
+    @Test
+    fun horizontalShift_pushesNeighborsOutwardWithoutMovingActiveWordWhenMiddle() {
+        val leftShift = resolveClusterHorizontalShiftPx(
+            index = 0,
+            activeIndex = 1,
+            activeWidthPx = 100,
+            activeScale = 1.08f,
+            extraGapPx = 4f,
+            lyricsAlignment = "center",
+            hasLeftNeighborOnRow = true,
+            hasRightNeighborOnRow = true
+        )
+        val activeShift = resolveClusterHorizontalShiftPx(
+            index = 1,
+            activeIndex = 1,
+            activeWidthPx = 100,
+            activeScale = 1.08f,
+            extraGapPx = 4f,
+            lyricsAlignment = "center",
+            hasLeftNeighborOnRow = true,
+            hasRightNeighborOnRow = true
+        )
+        val rightShift = resolveClusterHorizontalShiftPx(
+            index = 2,
+            activeIndex = 1,
+            activeWidthPx = 100,
+            activeScale = 1.08f,
+            extraGapPx = 4f,
+            lyricsAlignment = "center",
+            hasLeftNeighborOnRow = true,
+            hasRightNeighborOnRow = true
+        )
+
+        assertEquals(-8f, leftShift, 0.01f)
+        assertEquals(0f, activeShift, 0.01f)
+        assertEquals(8f, rightShift, 0.01f)
+    }
+
+    @Test
+    fun horizontalShift_keepsFirstLeftAlignedWordClearOfLeftEdge() {
+        val activeShift = resolveClusterHorizontalShiftPx(
+            index = 0,
+            activeIndex = 0,
+            activeWidthPx = 100,
+            activeScale = 1.08f,
+            extraGapPx = 4f,
+            lyricsAlignment = "left",
+            hasLeftNeighborOnRow = false,
+            hasRightNeighborOnRow = true
+        )
+        val nextShift = resolveClusterHorizontalShiftPx(
+            index = 1,
+            activeIndex = 0,
+            activeWidthPx = 100,
+            activeScale = 1.08f,
+            extraGapPx = 4f,
+            lyricsAlignment = "left",
+            hasLeftNeighborOnRow = false,
+            hasRightNeighborOnRow = true
+        )
+
+        assertEquals(2f, activeShift, 0.01f)
+        assertEquals(10f, nextShift, 0.01f)
+    }
+
+    @Test
+    fun buildLyricClusters_splitsAdjacentTimedCjkCharactersWithoutSpaces() {
+        val words = LyricsUtils.parseLyrics(
+            "[00:10.00]<00:10.00>私<00:10.40>の<00:10.80>心"
+        ).synced!!.single().words
+
+        val clusters = requireNotNull(buildLyricClusters(words))
+        assertEquals(listOf("私", "の", "心"), clusters.map { it.text })
+        assertEquals(listOf(false, false, false), clusters.map { it.hasLeadingSpace })
+    }
 }

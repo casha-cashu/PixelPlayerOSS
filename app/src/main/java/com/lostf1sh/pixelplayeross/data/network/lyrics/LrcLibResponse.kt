@@ -21,8 +21,9 @@ data class LrcLibResponse(
     @Transient val providerName: String? = null,
 ) {
     val hasWordSyncedContent: Boolean
-        get() = (!lyricsfile.isNullOrBlank() && hasWordSync != false) ||
-            (!syncedLyrics.isNullOrBlank() && WORD_TIMING_TAG_REGEX.containsMatchIn(syncedLyrics))
+        get() = (!syncedLyrics.isNullOrBlank() && hasEnhancedWordTiming(syncedLyrics)) ||
+            (!lyricsfile.isNullOrBlank() && hasWordSync != false &&
+                LyricsfileParser.toEnhancedLrc(lyricsfile)?.let(::hasEnhancedWordTiming) == true)
 
     val hasSyncedContent: Boolean
         get() = !lyricsfile.isNullOrBlank() || hasWordSync == true || !syncedLyrics.isNullOrBlank()
@@ -35,6 +36,20 @@ data class LrcLibResponse(
             ?: plainLyrics?.takeIf { it.isNotBlank() }
 
     companion object {
-        private val WORD_TIMING_TAG_REGEX = Regex("""<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>""")
+        // Matches a word timing tag followed by non-whitespace text on the same line, excluding
+        // bare trailing end-time tags like `<00:12.80>` at the end of a single-timed line.
+        private val WORD_TIMING_START_TAG_REGEX = Regex("""<(\d{1,3}:\d{2}(?:[.:]\d{1,3})?)>[^<\r\n]*?\S""")
+
+        internal fun hasEnhancedWordTiming(lrcText: String): Boolean {
+            return lrcText.lineSequence().any { rawLine ->
+                val matches = WORD_TIMING_START_TAG_REGEX.findAll(rawLine).iterator()
+                if (!matches.hasNext()) return@any false
+                val firstTs = matches.next().groupValues[1]
+                while (matches.hasNext()) {
+                    if (matches.next().groupValues[1] != firstTs) return@any true
+                }
+                false
+            }
+        }
     }
 }

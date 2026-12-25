@@ -6,6 +6,7 @@ import android.os.Build
 import android.widget.Toast
 import com.lostf1sh.pixelplayeross.data.model.Song
 import com.lostf1sh.pixelplayeross.data.model.Lyrics
+import com.lostf1sh.pixelplayeross.data.model.hasRealWordTimings
 import com.lostf1sh.pixelplayeross.R
 import com.lostf1sh.pixelplayeross.presentation.utils.ScreenAwakeCoordinator
 import androidx.activity.compose.BackHandler
@@ -885,11 +886,14 @@ fun LyricsSheet(
                                 duetLayoutEnabled = lyricsDuetLayoutEnabled,
                                 showBackgroundVocals = showLyricsBackgroundVocals,
                                 footer = {
-                                    if (lyrics?.areFromRemote == true) {
+                                    val remoteLyrics = lyrics?.takeIf { it.areFromRemote }
+                                    if (remoteLyrics != null) {
                                         item(key = "provider_text") {
+                                            val providerName = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(remoteLyrics.remoteProvider)
                                             ProviderText(
                                                 providerText = context.resources.getString(R.string.lyrics_provided_by),
-                                                uri = context.resources.getString(R.string.lrclib_uri),
+                                                uri = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderUri(providerName),
+                                                providerName = providerName,
                                                 textAlign = TextAlign.Center,
                                                 accentColor = lyricHighlightColor,
                                                 modifier = Modifier
@@ -1314,7 +1318,7 @@ fun SyncedLyricsList(
     // recomposes the list or its lines, only a line change or a new word being sung does.
     val sampledPlaybackPosition = playbackPositionFlow.collectAsStateWithLifecycle()
     val hasWordTimings = remember(lines) {
-        lines.any { !it.words.isNullOrEmpty() || !it.background?.words.isNullOrEmpty() }
+        lines.hasRealWordTimings()
     }
     val interpolatedPosition = rememberInterpolatedPlaybackPosition(
         sampledPosition = sampledPlaybackPosition,
@@ -1489,6 +1493,7 @@ fun SyncedLyricsList(
                             showTranslation = showTranslation,
                             showRomanization = showRomanization,
                             showBackgroundVocals = showBackgroundVocals,
+                            allowWordTimings = hasWordTimings,
                             wordHighlightStyle = effectiveHighlightStyle,
                             accentColor = accentColor,
                             style = textStyle,
@@ -1540,6 +1545,7 @@ fun LyricLineRow(
     showTranslation: Boolean = true,
     showRomanization: Boolean = true,
     showBackgroundVocals: Boolean = true,
+    allowWordTimings: Boolean = true,
     wordHighlightStyle: LyricsWordHighlightStyle = LyricsWordHighlightStyle.DEFAULT,
     accentColor: Color,
     style: TextStyle,
@@ -1549,9 +1555,13 @@ fun LyricLineRow(
     onClick: () -> Unit
 ) {
     val sanitizedLine = remember(line.line) { sanitizeLyricLineText(line.line) }
-    val wordClusters = remember(line.words) { buildLyricClusters(line.words) }
+    val wordClusters = remember(line.words, allowWordTimings) {
+        if (allowWordTimings) buildLyricClusters(line.words) else null
+    }
     val background = line.background?.takeIf { showBackgroundVocals }
-    val backgroundClusters = remember(background) { buildLyricClusters(background?.words) }
+    val backgroundClusters = remember(background, allowWordTimings) {
+        if (allowWordTimings) buildLyricClusters(background?.words) else null
+    }
     val backgroundText = remember(background) { background?.text?.let(::sanitizeLyricLineText).orEmpty() }
     val lineStartTime = line.time.toLong()
     val isCurrentLine by remember(lineStartTime, lineEndTimeMs, positionProvider) {
@@ -1989,8 +1999,21 @@ internal fun sanitizeSyncedWords(words: List<SyncedWord>): List<SyncedWord> =
 
 internal data class SyncedWordCluster(
     val startIndex: Int,
-    val words: List<SyncedWord>
+    val words: List<SyncedWord>,
+    val hasLeadingSpace: Boolean = true
 )
+
+internal fun Char.isCjkOrKana(): Boolean {
+    val block = Character.UnicodeBlock.of(this)
+    return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+        block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+        block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_B ||
+        block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS ||
+        block == Character.UnicodeBlock.HIRAGANA ||
+        block == Character.UnicodeBlock.KATAKANA ||
+        block == Character.UnicodeBlock.KATAKANA_PHONETIC_EXTENSIONS ||
+        block == Character.UnicodeBlock.BOPOMOFO
+}
 
 internal fun clusterSyncedWords(words: List<SyncedWord>): List<SyncedWordCluster> {
     if (words.isEmpty()) return emptyList()
@@ -1998,21 +2021,42 @@ internal fun clusterSyncedWords(words: List<SyncedWord>): List<SyncedWordCluster
     val clusters = mutableListOf<SyncedWordCluster>()
     var currentWords = mutableListOf<SyncedWord>()
     var currentStartIndex = 0
+    var currentHasLeadingSpace = false
 
     words.forEachIndexed { index, word ->
-        if (word.startsNewWord && currentWords.isNotEmpty()) {
-            clusters += SyncedWordCluster(startIndex = currentStartIndex, words = currentWords.toList())
+        val splitAfterSpace = word.startsNewWord && currentWords.isNotEmpty()
+        val prevLastChar = currentWords.lastOrNull()?.word?.lastOrNull()
+        val nextFirstChar = word.word.firstOrNull()
+        val splitAdjacentCjk = !word.startsNewWord &&
+            currentWords.isNotEmpty() &&
+            prevLastChar != null &&
+            nextFirstChar != null &&
+            prevLastChar.isCjkOrKana() &&
+            nextFirstChar.isCjkOrKana()
+
+        if (splitAfterSpace || splitAdjacentCjk) {
+            clusters += SyncedWordCluster(
+                startIndex = currentStartIndex,
+                words = currentWords.toList(),
+                hasLeadingSpace = currentHasLeadingSpace
+            )
             currentWords = mutableListOf()
             currentStartIndex = index
+            currentHasLeadingSpace = splitAfterSpace
         } else if (currentWords.isEmpty()) {
             currentStartIndex = index
+            currentHasLeadingSpace = false
         }
 
         currentWords += word
     }
 
     if (currentWords.isNotEmpty()) {
-        clusters += SyncedWordCluster(startIndex = currentStartIndex, words = currentWords.toList())
+        clusters += SyncedWordCluster(
+            startIndex = currentStartIndex,
+            words = currentWords.toList(),
+            hasLeadingSpace = currentHasLeadingSpace
+        )
     }
 
     return clusters

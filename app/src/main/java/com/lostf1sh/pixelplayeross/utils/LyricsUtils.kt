@@ -60,6 +60,7 @@ import com.lostf1sh.pixelplayeross.data.model.BackgroundVocals
 import com.lostf1sh.pixelplayeross.data.model.Lyrics
 import com.lostf1sh.pixelplayeross.data.model.SyncedLine
 import com.lostf1sh.pixelplayeross.data.model.SyncedWord
+import com.lostf1sh.pixelplayeross.data.model.hasRealWordTimings
 import kotlinx.coroutines.flow.Flow
 import timber.log.Timber
 
@@ -1314,28 +1315,51 @@ private fun stripFormatCharacters(value: String): String {
     }
 }
 
+fun resolveLyricsProviderName(remoteProvider: String?): String =
+    remoteProvider?.trim()?.takeIf { it.isNotEmpty() } ?: "LRCLIB"
+
+fun resolveLyricsProviderUri(providerName: String?): String? {
+    val name = providerName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return when {
+        name.isEmpty() || name == "lrclib" -> "https://lrclib.net/"
+        "better lyrics" in name -> "https://lyrics-api.boidu.dev/"
+        "lyricsplus" in name -> "https://lyricsplus.binimum.org/"
+        "binimum" in name -> "https://lyrics-api.binimum.org/"
+        "lrcmux" in name -> "https://lrcmux.dev/"
+        "paxsenix" in name -> "https://lyrics.paxsenix.org/"
+        else -> null
+    }
+}
+
 @Composable
 fun ProviderText(
     providerText: String,
-    uri: String,
+    uri: String?,
     modifier: Modifier = Modifier,
+    providerName: String = "LRCLIB",
     textAlign: TextAlign? = null,
     accentColor: Color? = null
 ) {
-    val uriHandler = LocalUriHandler.current
     val linkColor = accentColor ?: MaterialTheme.colorScheme.primary
     val textColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+    val safeUri = uri?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
     val annotatedString = buildAnnotatedString {
         withStyle(style = SpanStyle(color = textColor)) {
             append(providerText)
         }
-        withLink(
-            LinkAnnotation.Url(
-                url = uri,
-                styles = TextLinkStyles(style = SpanStyle(color = linkColor))
-            )
-        ) {
-            append(" LRCLIB")
+        if (safeUri != null) {
+            withLink(
+                LinkAnnotation.Url(
+                    url = safeUri,
+                    styles = TextLinkStyles(style = SpanStyle(color = linkColor))
+                )
+            ) {
+                append(" $providerName")
+            }
+        } else {
+            withStyle(style = SpanStyle(color = linkColor)) {
+                append(" $providerName")
+            }
         }
     }
 

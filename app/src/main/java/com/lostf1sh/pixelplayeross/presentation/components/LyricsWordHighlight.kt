@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -20,6 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextLayoutResult
@@ -34,6 +37,8 @@ import androidx.compose.ui.util.lerp
 import com.lostf1sh.pixelplayeross.data.model.SyncedLine
 import com.lostf1sh.pixelplayeross.data.model.SyncedWord
 import com.lostf1sh.pixelplayeross.data.preferences.LyricsWordHighlightStyle
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * One visual word: the syllables that no whitespace separates, drawn as a single text run so
@@ -44,14 +49,15 @@ internal class LyricClusterText(
     val words: List<SyncedWord>,
     val text: String,
     /** Offset in [text] where each syllable of [words] starts. */
-    val syllableStarts: IntArray
+    val syllableStarts: IntArray,
+    val hasLeadingSpace: Boolean = true
 ) {
     val startTimeMs: Long get() = words.first().time.toLong()
 
     fun syllableEnd(index: Int): Int = syllableStarts.getOrNull(index + 1) ?: text.length
 }
 
-internal fun buildClusterText(words: List<SyncedWord>): LyricClusterText {
+internal fun buildClusterText(words: List<SyncedWord>, hasLeadingSpace: Boolean = true): LyricClusterText {
     val starts = IntArray(words.size)
     val text = buildString {
         words.forEachIndexed { index, word ->
@@ -59,7 +65,7 @@ internal fun buildClusterText(words: List<SyncedWord>): LyricClusterText {
             append(word.word)
         }
     }
-    return LyricClusterText(words = words, text = text, syllableStarts = starts)
+    return LyricClusterText(words = words, text = text, syllableStarts = starts, hasLeadingSpace = hasLeadingSpace)
 }
 
 /** Sanitized, clustered syllables of a line or of its backing vocals; null when nothing is timed. */
@@ -68,7 +74,7 @@ internal fun buildLyricClusters(words: List<SyncedWord>?): List<LyricClusterText
         ?.let(::sanitizeSyncedWords)
         ?.takeIf { it.isNotEmpty() }
         ?.let(::clusterSyncedWords)
-        ?.map { buildClusterText(it.words) }
+        ?.map { buildClusterText(it.words, hasLeadingSpace = it.hasLeadingSpace) }
 
 internal enum class LyricWordPhase {
     Future,
@@ -170,6 +176,43 @@ internal fun resolveWordEmphasisScale(
 }
 
 /**
+ * Horizontal translation (in pixels) applied inside [Modifier.graphicsLayer] so an active scaled
+ * word gently pushes neighbors on the same visual row apart without triggering FlowRow reflow or
+ * line jumps.
+ */
+internal fun resolveClusterHorizontalShiftPx(
+    index: Int,
+    activeIndex: Int,
+    activeWidthPx: Int,
+    activeScale: Float,
+    extraGapPx: Float,
+    lyricsAlignment: String,
+    hasLeftNeighborOnRow: Boolean,
+    hasRightNeighborOnRow: Boolean
+): Float {
+    if (activeIndex < 0 || activeScale <= 1.0001f || activeWidthPx <= 0) return 0f
+    val intensity = ((activeScale - 1f) / ACTIVE_WORD_SCALE_DELTA).coerceIn(0f, 1f)
+    val halfOverhang = activeWidthPx * (activeScale - 1f) * 0.5f
+    val pushPx = halfOverhang + (extraGapPx * intensity)
+
+    return when {
+        lyricsAlignment == "left" && !hasLeftNeighborOnRow -> when {
+            index == activeIndex -> halfOverhang * 0.5f
+            index > activeIndex -> pushPx + halfOverhang * 0.5f
+            else -> 0f
+        }
+        lyricsAlignment == "right" && !hasRightNeighborOnRow -> when {
+            index == activeIndex -> -halfOverhang * 0.5f
+            index < activeIndex -> -(pushPx + halfOverhang * 0.5f)
+            else -> 0f
+        }
+        index < activeIndex -> -pushPx
+        index > activeIndex -> pushPx
+        else -> 0f
+    }
+}
+
+/**
  * Side of a line in the duet layout: odd singers on the left, even singers on the right and
  * groups in the middle. Lines without a singer keep the alignment the user picked.
  */
@@ -229,12 +272,22 @@ internal fun SyncedWordFlow(
         }
     }
 
+    val clusterWidthsPx = remember(clusters) { IntArray(clusters.size) }
+    val clusterHeightsPx = remember(clusters) { IntArray(clusters.size) }
+    val clusterRowY = remember(clusters) { IntArray(clusters.size) { Int.MIN_VALUE } }
+    val hasTightUnspacedClusters = remember(clusters) {
+        clusters.drop(1).any { !it.hasLeadingSpace }
+    }
+    val itemSpacingDp = if (hasTightUnspacedClusters) 0.dp else 4.dp
+    val activeCluster = activeClusterIndex.takeIf { it in clusters.indices }?.let { clusters[it] }
+    val activeNextClusterStartMs = activeClusterIndex.takeIf { it >= 0 }?.let { clusterStartTimes.getOrNull(it + 1) }
+
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = when (lyricsAlignment) {
-            "center" -> Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
-            "right" -> Arrangement.spacedBy(3.dp, Alignment.End)
-            else -> Arrangement.spacedBy(3.dp, Alignment.Start)
+            "center" -> Arrangement.spacedBy(itemSpacingDp, Alignment.CenterHorizontally)
+            "right" -> Arrangement.spacedBy(itemSpacingDp, Alignment.End)
+            else -> Arrangement.spacedBy(itemSpacingDp, Alignment.Start)
         },
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -244,10 +297,20 @@ internal fun SyncedWordFlow(
                 index < activeClusterIndex -> LyricWordPhase.Completed
                 else -> LyricWordPhase.Active
             }
+            val spaceStartDp = if (hasTightUnspacedClusters && cluster.hasLeadingSpace) 3.dp else 0.dp
+            val spaceEndDp = if (hasTightUnspacedClusters && clusters.getOrNull(index + 1)?.hasLeadingSpace == true) 2.dp else 0.dp
             key(index) {
                 LyricWordCluster(
+                    index = index,
+                    clusterCount = clusters.size,
                     cluster = cluster,
                     phase = phase,
+                    activeClusterIndex = activeClusterIndex,
+                    activeCluster = activeCluster,
+                    activeNextClusterStartMs = activeNextClusterStartMs,
+                    clusterWidthsPx = clusterWidthsPx,
+                    clusterHeightsPx = clusterHeightsPx,
+                    clusterRowY = clusterRowY,
                     positionProvider = positionProvider,
                     nextClusterStartMs = clusterStartTimes.getOrNull(index + 1),
                     lineEndMs = rangeEndMs,
@@ -258,7 +321,13 @@ internal fun SyncedWordFlow(
                     unhighlightedColor = unhighlightedColor,
                     highlightStyle = highlightStyle,
                     emphasisEnabled = emphasisEnabled,
-                    textAlign = textAlign
+                    lyricsAlignment = lyricsAlignment,
+                    textAlign = textAlign,
+                    modifier = if (spaceStartDp > 0.dp || spaceEndDp > 0.dp) {
+                        Modifier.padding(start = spaceStartDp, end = spaceEndDp)
+                    } else {
+                        Modifier
+                    }
                 )
             }
         }
@@ -271,8 +340,16 @@ private class TextLayoutHolder {
 
 @Composable
 private fun LyricWordCluster(
+    index: Int,
+    clusterCount: Int,
     cluster: LyricClusterText,
     phase: LyricWordPhase,
+    activeClusterIndex: Int,
+    activeCluster: LyricClusterText?,
+    activeNextClusterStartMs: Long?,
+    clusterWidthsPx: IntArray,
+    clusterHeightsPx: IntArray,
+    clusterRowY: IntArray,
     positionProvider: () -> Long,
     nextClusterStartMs: Long?,
     lineEndMs: Long,
@@ -283,25 +360,59 @@ private fun LyricWordCluster(
     unhighlightedColor: Color,
     highlightStyle: LyricsWordHighlightStyle,
     emphasisEnabled: Boolean,
-    textAlign: TextAlign
+    lyricsAlignment: String,
+    textAlign: TextAlign,
+    modifier: Modifier = Modifier
 ) {
     val isActive = phase == LyricWordPhase.Active
     val density = LocalDensity.current
     val featherPx = remember(style.fontSize, density) {
         with(density) { if (style.fontSize.isSpecified) style.fontSize.toPx() * SWEEP_FEATHER_EM else 8.dp.toPx() }
     }
+    val extraGapPx = remember(density) { with(density) { 2.dp.toPx() } }
     val layoutHolder = remember { TextLayoutHolder() }
 
-    val emphasisModifier = if (isActive && emphasisEnabled) {
+    val layoutMeasureModifier = Modifier.onPlaced { coordinates ->
+        if (index in clusterWidthsPx.indices) {
+            clusterWidthsPx[index] = coordinates.size.width
+            clusterHeightsPx[index] = coordinates.size.height
+            clusterRowY[index] = coordinates.positionInParent().y.roundToInt()
+        }
+    }
+
+    val emphasisModifier = if (emphasisEnabled && activeCluster != null && activeClusterIndex >= 0) {
         Modifier.graphicsLayer {
-            val scale = resolveWordEmphasisScale(
-                positionMs = positionProvider(),
-                wordStartMs = cluster.startTimeMs,
-                wordEndMs = nextClusterStartMs ?: lineEndMs,
+            val posMs = positionProvider()
+            val activeScale = resolveWordEmphasisScale(
+                positionMs = posMs,
+                wordStartMs = activeCluster.startTimeMs,
+                wordEndMs = activeNextClusterStartMs ?: lineEndMs,
                 motionEnabled = true
             )
-            scaleX = scale
-            scaleY = scale
+            if (isActive) {
+                scaleX = activeScale
+                scaleY = activeScale
+            }
+            val myY = clusterRowY.getOrElse(index) { Int.MIN_VALUE }
+            val activeY = clusterRowY.getOrElse(activeClusterIndex) { Int.MIN_VALUE }
+            val rowThreshold = (clusterHeightsPx.getOrElse(activeClusterIndex) { 24 }.coerceAtLeast(24)) / 2
+            val sameRow = myY != Int.MIN_VALUE && activeY != Int.MIN_VALUE && abs(myY - activeY) <= rowThreshold
+            if (sameRow && activeScale > 1.0001f) {
+                val leftY = if (activeClusterIndex > 0) clusterRowY[activeClusterIndex - 1] else Int.MIN_VALUE
+                val rightY = if (activeClusterIndex + 1 < clusterCount) clusterRowY[activeClusterIndex + 1] else Int.MIN_VALUE
+                val hasLeft = activeClusterIndex > 0 && leftY != Int.MIN_VALUE && abs(leftY - activeY) <= rowThreshold
+                val hasRight = activeClusterIndex + 1 < clusterCount && rightY != Int.MIN_VALUE && abs(rightY - activeY) <= rowThreshold
+                translationX = resolveClusterHorizontalShiftPx(
+                    index = index,
+                    activeIndex = activeClusterIndex,
+                    activeWidthPx = clusterWidthsPx.getOrElse(activeClusterIndex) { 0 },
+                    activeScale = activeScale,
+                    extraGapPx = extraGapPx,
+                    lyricsAlignment = lyricsAlignment,
+                    hasLeftNeighborOnRow = hasLeft,
+                    hasRightNeighborOnRow = hasRight
+                )
+            }
         }
     } else {
         Modifier
@@ -322,7 +433,7 @@ private fun LyricWordCluster(
         Modifier
     }
 
-    Box(modifier = emphasisModifier, contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.then(layoutMeasureModifier).then(emphasisModifier), contentAlignment = Alignment.Center) {
         if (reserveBoldWidth) {
             // The line turns bold while it is sung; reserving the bold width keeps it from rewrapping.
             Text(

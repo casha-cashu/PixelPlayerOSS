@@ -60,6 +60,11 @@
 
 -keep class * extends androidx.glance.appwidget.action.ActionCallback { <init>(); }
 
+-keep class org.drinkless.tdlib.** { *; }
+-keep class io.github.tdlibandroid.** { *; }
+-dontwarn org.drinkless.tdlib.**
+-dontwarn io.github.tdlibandroid.**
+
 -assumenosideeffects class timber.log.Timber {
     public static void v(...);
     public static void d(...);

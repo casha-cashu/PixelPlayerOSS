@@ -363,6 +363,62 @@ fun LyricsSettingsScreen(
                 }
             }
 
+            item(key = "online_lyrics_providers") {
+                LyricsSettingsSubsection(
+                    title = stringResource(R.string.setcat_online_providers_title)
+                ) {
+                    val providers = listOf(
+                        Triple(
+                            com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.PROVIDER_ID_LRCLIB,
+                            "LRCLIB",
+                            stringResource(R.string.provider_desc_lrclib)
+                        ),
+                        Triple(
+                            com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.PROVIDER_ID_BETTER_LYRICS,
+                            "Better Lyrics",
+                            stringResource(R.string.provider_desc_better_lyrics)
+                        ),
+                        Triple(
+                            com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.PROVIDER_ID_LYRICS_PLUS,
+                            "LyricsPlus",
+                            stringResource(R.string.provider_desc_lyricsplus)
+                        ),
+                        Triple(
+                            com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.PROVIDER_ID_BINIMUM,
+                            "Binimum",
+                            stringResource(R.string.provider_desc_binimum)
+                        ),
+                        Triple(
+                            com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.PROVIDER_ID_LRCMUX,
+                            "LRCMUX",
+                            stringResource(R.string.provider_desc_lrcmux)
+                        ),
+                        Triple(
+                            com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.PROVIDER_ID_PAXSENIX,
+                            "Apple Music · Paxsenix",
+                            stringResource(R.string.provider_desc_paxsenix)
+                        )
+                    )
+                    providers.forEach { (id, title, subtitle) ->
+                        SwitchSettingItem(
+                            title = title,
+                            subtitle = subtitle,
+                            checked = id in uiState.enabledOnlineLyricsProviders,
+                            onCheckedChange = { enabled ->
+                                settingsViewModel.setOnlineLyricsProviderEnabled(id, enabled)
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    painterResource(R.drawable.rounded_lyrics_24),
+                                    null,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
             item(key = "lyrics_management") {
                 LyricsSettingsSubsection(
                     title = stringResource(R.string.setcat_lyrics_management),

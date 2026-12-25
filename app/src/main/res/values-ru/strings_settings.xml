@@ -124,8 +124,8 @@
     <string name="setcat_smart_mix_history_action">Очистить историю</string>
     <string name="setcat_smart_mix_history_cleared">История Smart Mix очищена</string>
     <string name="setcat_external_artist_images_title">Изображения исполнителей из Deezer</string>
-    <string name="setcat_external_lyrics_subtitle">Разрешить поиск и ручную загрузку с lrclib.net, когда локального текста нет.</string>
-    <string name="setcat_external_lyrics_title">Онлайн-тексты из LRCLIB</string>
+    <string name="setcat_external_lyrics_subtitle">Разрешить автоматический и ручной поиск в онлайн-источниках (LRCLIB, Apple Music, Better Lyrics, LyricsPlus), если локального текста нет.</string>
+    <string name="setcat_external_lyrics_title">Онлайн-тексты</string>
     <string name="setcat_filtering">Фильтрация</string>
     <string name="setcat_folder_back_gesture_subtitle">На вкладке «Папки» системный жест «Назад» сначала перемещается по иерархии папок, а затем выходит из медиатеки.</string>
     <string name="setcat_folder_back_gesture_title">Жест назад управляет папками</string>
@@ -172,6 +172,13 @@
     <string name="setcat_lyrics_embedded_first">Сначала встроенные</string>
     <string name="setcat_lyrics_local_first">Сначала локальные (.lrc)</string>
     <string name="setcat_lyrics_management">Управление текстами песен</string>
+    <string name="setcat_online_providers_title">Источники онлайн-текстов</string>
+    <string name="provider_desc_lrclib">Открытая база (обычный и построчный синк)</string>
+    <string name="provider_desc_better_lyrics">Быстрый пословный TTML-синк</string>
+    <string name="provider_desc_lyricsplus">Сообщество провайдеров с пословным синком</string>
+    <string name="provider_desc_binimum">Зеркало синхронизированных и обычных текстов</string>
+    <string name="provider_desc_lrcmux">Агрегатор Enhanced LRC</string>
+    <string name="provider_desc_paxsenix">Каталог Apple Music (пословный TTML)</string>
     <string name="setcat_lyrics_online_first">Сначала онлайн</string>
     <string name="setcat_lyrics_screen">Экран текстов песен</string>
     <string name="setcat_lyrics_source_priority_desc">Выберите источник, который будет использоваться первым.</string>
@@ -285,7 +292,7 @@
     <string name="toast_regenerated_palettes_partial">Пересоздано палитр обложек: %1$d из %2$d</string>
     <string name="toast_stats_regeneration_started">Пересоздание статистики начато</string>
     <string name="working_ellipsis">Выполняется…</string>
-    <string name="setcat_about_pixelplayer_title">О PixelPlayerOSS</string>
+    <string name="setcat_about_pixelplayer_title">О PixelPlayer Unbound</string>
     <string name="updates_title">Обновления</string>
     <string name="updates_settings_subtitle">Проверка версий и канал выпуска</string>
     <string name="updates_check_row_title">Проверить обновления</string>

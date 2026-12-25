@@ -17,6 +17,23 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+val localProperties = Properties().apply {
+    val propFile = rootProject.file("local.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
+}
+
+val telegramApiId: Int = (
+    localProperties.getProperty("TELEGRAM_API_ID")
+        ?: System.getenv("TELEGRAM_API_ID")
+    )?.trim()?.toIntOrNull() ?: 0
+
+val telegramApiHash: String = (
+    localProperties.getProperty("TELEGRAM_API_HASH")
+        ?: System.getenv("TELEGRAM_API_HASH")
+    )?.trim()?.replace("\"", "").orEmpty()
+
 val releaseSigningStoreFile = rootProject.file(
     keystoreProperties.getProperty("storeFile") ?: "vz-pixelplay.jks"
 )
@@ -78,11 +95,14 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.lostf1sh.pixelplayeross"
+        applicationId = "com.cashacashu.pixelplayer.unbound"
         minSdk = 30
         targetSdk = 37
         versionCode = (project.findProperty("APP_VERSION_CODE") as? String)?.toInt() ?: 1
         versionName = (project.findProperty("APP_VERSION_NAME") as? String) ?: "1.0.0"
+
+        buildConfigField("int", "TELEGRAM_API_ID", telegramApiId.toString())
+        buildConfigField("String", "TELEGRAM_API_HASH", "\"$telegramApiHash\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -263,6 +283,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.snakeyaml)
     implementation(libs.kotlinx.collections.immutable)
+    implementation(libs.tdlib.core)
+    implementation(libs.tdlib.ktx)
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.cio)
 

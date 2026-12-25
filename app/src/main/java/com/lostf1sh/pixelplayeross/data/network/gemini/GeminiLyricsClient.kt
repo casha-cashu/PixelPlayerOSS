@@ -92,7 +92,6 @@ class GeminiLyricsClient @Inject constructor(
         }
 
         val prompt = buildPrompt(lines, targetLanguage)
-        val requestPayload = buildRequestJson(prompt)
 
         var lastError: Throwable? = null
         val normalizedPref = preferredModel?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeModelName)
@@ -107,6 +106,7 @@ class GeminiLyricsClient @Inject constructor(
 
         for (model in modelsToTry) {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+            val requestPayload = buildRequestJson(prompt, model)
             val request = Request.Builder()
                 .url(url)
                 .post(requestPayload.toRequestBody(JSON_MEDIA_TYPE))
@@ -204,7 +204,12 @@ class GeminiLyricsClient @Inject constructor(
         """.trimIndent()
     }
 
-    private fun buildRequestJson(promptText: String): String {
+    private fun buildRequestJson(promptText: String, model: String): String {
+        val generationConfig = buildMap<String, Any> {
+            put("responseMimeType", "application/json")
+            put("temperature", 0.2)
+            thinkingConfigForModel(model)?.let { put("thinkingConfig", it) }
+        }
         val requestMap = mapOf(
             "contents" to listOf(
                 mapOf(
@@ -213,12 +218,24 @@ class GeminiLyricsClient @Inject constructor(
                     )
                 )
             ),
-            "generationConfig" to mapOf(
-                "responseMimeType" to "application/json",
-                "temperature" to 0.2
-            )
+            "generationConfig" to generationConfig
         )
         return gson.toJson(requestMap)
+    }
+
+    private fun thinkingConfigForModel(model: String): Map<String, Any>? {
+        val lower = model.lowercase(java.util.Locale.ROOT)
+        return when {
+            lower.startsWith("gemini-3.8-flash") ||
+                lower.startsWith("gemini-3.6-flash") ||
+                lower == "gemini-flash-latest" -> mapOf("thinkingLevel" to "low")
+            lower.startsWith("gemini-helium") ||
+                lower.startsWith("gemini-4-") ||
+                lower.startsWith("gemini-3.5-flash-lite") ||
+                lower == "gemini-flash-lite-latest" -> mapOf("thinkingLevel" to "minimal")
+            lower.startsWith("gemini-2.5-") -> mapOf("thinkingBudget" to 0)
+            else -> null
+        }
     }
 
     /**

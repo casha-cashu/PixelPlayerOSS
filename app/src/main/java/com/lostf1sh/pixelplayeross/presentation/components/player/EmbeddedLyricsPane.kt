@@ -659,9 +659,11 @@ fun EmbeddedLyricsPane(
                                         footer = {
                                             if (lyrics.areFromRemote) {
                                                 item(key = "provider_text") {
+                                                    val providerName = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(lyrics.remoteProvider)
                                                     ProviderText(
                                                         providerText = context.resources.getString(R.string.lyrics_provided_by),
-                                                        uri = context.resources.getString(R.string.lrclib_uri),
+                                                        uri = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderUri(providerName),
+                                                        providerName = providerName,
                                                         textAlign = TextAlign.Center,
                                                         accentColor = lyricHighlightColor,
                                                         modifier = Modifier

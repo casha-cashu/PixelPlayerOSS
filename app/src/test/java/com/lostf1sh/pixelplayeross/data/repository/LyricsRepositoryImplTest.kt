@@ -797,6 +797,8 @@ class LyricsRepositoryImplTest {
             every { this@mockk.geminiLyricsEnabledFlow } returns flowOf(geminiLyricsEnabled)
             every { this@mockk.geminiApiKeyFlow } returns flowOf(geminiApiKey)
             every { this@mockk.geminiModelFlow } returns flowOf(geminiModel)
+            every { this@mockk.enabledOnlineLyricsProvidersFlow } returns
+                flowOf(com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.DEFAULT_ENABLED_PROVIDER_IDS)
         }
     }
 

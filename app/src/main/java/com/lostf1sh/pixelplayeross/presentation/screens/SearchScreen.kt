@@ -159,6 +159,11 @@ import com.lostf1sh.pixelplayeross.presentation.components.DeletePlaylistsConfir
 import com.lostf1sh.pixelplayeross.presentation.components.subcomps.SelectionActionRow
 import com.lostf1sh.pixelplayeross.presentation.components.subcomps.SelectionCountPill
 import com.lostf1sh.pixelplayeross.presentation.viewmodel.CloudDownloadsViewModel
+import com.lostf1sh.pixelplayeross.presentation.viewmodel.DeezLoadViewModel
+import com.lostf1sh.pixelplayeross.presentation.screens.search.components.DeezLoadPanel
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.runtime.State
 import androidx.compose.ui.unit.Dp
 
@@ -178,10 +183,14 @@ fun SearchScreen(
     playlistViewModel: PlaylistViewModel = hiltViewModel(),
     navController: NavHostController,
     onSearchBarActiveChange: (Boolean) -> Unit = {},
-    cloudDownloadsViewModel: CloudDownloadsViewModel = hiltViewModel()
+    cloudDownloadsViewModel: CloudDownloadsViewModel = hiltViewModel(),
+    deezLoadViewModel: DeezLoadViewModel = hiltViewModel()
 ) {
     val searchScreenEnteredAt = remember { android.os.SystemClock.elapsedRealtime() }
     var searchQuery by rememberSaveable { mutableStateOf(playerViewModel.searchQuery) }
+    var isDeezLoadMode by rememberSaveable { mutableStateOf(false) }
+    val deezLoadQueue by deezLoadViewModel.queue.collectAsStateWithLifecycle()
+    val deezLoadActiveCount = deezLoadQueue.count { !it.status.isTerminal }
     val statusBarTopInset = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
     val systemNavBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val navBarCompactMode by playerViewModel.navBarCompactMode.collectAsStateWithLifecycle()
@@ -302,8 +311,12 @@ fun SearchScreen(
     }
 
     // A filter change re-runs the query inside the search holder, so only the query restarts it.
-    LaunchedEffect(searchQuery) {
-        playerViewModel.performSearch(searchQuery)
+    LaunchedEffect(searchQuery, isDeezLoadMode) {
+        if (isDeezLoadMode) {
+            deezLoadViewModel.onQueryChanged(searchQuery)
+        } else {
+            playerViewModel.performSearch(searchQuery)
+        }
     }
     val searchResults = searchUiState.searchResults
     val handleSongMoreOptionsClick: (Song) -> Unit = { song ->
@@ -385,10 +398,17 @@ fun SearchScreen(
                                 query = searchQuery,
                                 onQueryChange = {
                                     searchQuery = it
-                                    playerViewModel.updateSearchQuery(it)
+                                    if (!isDeezLoadMode) {
+                                        playerViewModel.updateSearchQuery(it)
+                                    }
+                                    if (deezLoadViewModel.looksLikeSupportedMusicUrl(it)) {
+                                        isDeezLoadMode = true
+                                    }
                                 },
                                 onSearch = { query ->
-                                    if (query.isNotBlank()) {
+                                    if (isDeezLoadMode) {
+                                        deezLoadViewModel.submitSearch(query)
+                                    } else if (query.isNotBlank()) {
                                         playerViewModel.onSearchQuerySubmitted(query)
                                     }
                                     keyboardController?.hide()
@@ -464,6 +484,40 @@ fun SearchScreen(
                 }
             }
 
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp)
+            ) {
+                SegmentedButton(
+                    selected = !isDeezLoadMode,
+                    onClick = { isDeezLoadMode = false },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                ) {
+                    Text(stringResource(R.string.search_mode_library))
+                }
+                SegmentedButton(
+                    selected = isDeezLoadMode,
+                    onClick = { isDeezLoadMode = true },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                ) {
+                    val label = if (deezLoadActiveCount > 0) {
+                        stringResource(R.string.search_mode_deezload_active, deezLoadActiveCount)
+                    } else {
+                        stringResource(R.string.search_mode_deezload)
+                    }
+                    Text(label)
+                }
+            }
+
+            if (isDeezLoadMode) {
+                DeezLoadPanel(
+                    viewModel = deezLoadViewModel,
+                    searchQuery = searchQuery,
+                    bottomBarHeight = bottomBarHeightDp,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
             val showGenreBrowse by remember(searchQuery) { derivedStateOf { searchQuery.isBlank() } }
             AnimatedContent(
                 targetState = showGenreBrowse,
@@ -670,6 +724,7 @@ fun SearchScreen(
                         }
                     }
                 }
+            }
             }
         }
 

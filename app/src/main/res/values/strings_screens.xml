@@ -207,8 +207,8 @@
     <string name="browse_by_genre">Browse by genre</string>
     <string name="no_genres_available">No genres available.</string>
 
-    <string name="about_app_name" translatable="false">PixelPlayer Unbound</string>
-    <string name="about_tagline">Unrestricted open-source fork: Gemini AI lyrics, multi-provider word sync &amp; Telegram DeezLoad.</string>
+    <string name="about_app_name" translatable="false">PixelPlayer Extended</string>
+    <string name="about_tagline">Extended OSS fork: Gemini AI lyrics, multi-provider word sync &amp; Telegram DeezLoad.</string>
     <string name="about_version_format">Version v%1$s</string>
     <string name="about_contributions_format">%1$d contrib.</string>
     <string name="screen_about">About</string>
@@ -246,7 +246,7 @@
     <string name="about_signal_material3">Material 3 expressive</string>
     <string name="about_support_eyebrow">GitHub Sponsors</string>
     <string name="about_support_title">Support upstream PixelPlayerOSS</string>
-    <string name="about_unbound_card_title">PixelPlayer Unbound Features</string>
+    <string name="about_unbound_card_title">PixelPlayer Extended Features</string>
     <string name="about_unbound_card_body">Built on PixelPlayerOSS without strict purist feature blocks: Gemini AI translations &amp; romanization, 6x parallel word-synced lyrics sources, cached color palettes, and integrated Telegram @deezload2bot bulk downloading.</string>
     <string name="about_support_body">Help keep the FOSS edition maintained, reviewed, and tested for real Android devices.</string>
     <string name="about_support_chip_foss">FOSS maintenance</string>

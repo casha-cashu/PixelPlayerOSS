@@ -292,7 +292,7 @@
     <string name="toast_regenerated_palettes_partial">Пересоздано палитр обложек: %1$d из %2$d</string>
     <string name="toast_stats_regeneration_started">Пересоздание статистики начато</string>
     <string name="working_ellipsis">Выполняется…</string>
-    <string name="setcat_about_pixelplayer_title">О PixelPlayer Unbound</string>
+    <string name="setcat_about_pixelplayer_title">О PixelPlayer Extended</string>
     <string name="updates_title">Обновления</string>
     <string name="updates_settings_subtitle">Проверка версий и канал выпуска</string>
     <string name="updates_check_row_title">Проверить обновления</string>

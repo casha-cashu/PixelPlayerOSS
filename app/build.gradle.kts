@@ -95,7 +95,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.cashacashu.pixelplayer.unbound"
+        applicationId = "com.cashacashu.pixelplayer.extended"
         minSdk = 30
         targetSdk = 37
         versionCode = (project.findProperty("APP_VERSION_CODE") as? String)?.toInt() ?: 1

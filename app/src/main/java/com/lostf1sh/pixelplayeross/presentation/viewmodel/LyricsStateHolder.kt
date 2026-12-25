@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,9 +118,9 @@ class LyricsStateHolder @Inject constructor(
         loadingJob = scope?.launch {
             loadCallback?.onLoadingStarted(targetSongId)
 
-            val fetchedLyrics = try {
+            val immediateLyrics = try {
                 withContext(Dispatchers.IO) {
-                    musicRepository.getLyrics(
+                    musicRepository.getLyricsImmediate(
                         song = song,
                         sourcePreference = sourcePreference
                     )
@@ -131,7 +132,28 @@ class LyricsStateHolder @Inject constructor(
             }
 
             if (pendingLoad === request) pendingLoad = null
-            loadCallback?.onLyricsLoaded(targetSongId, fetchedLyrics)
+            loadCallback?.onLyricsLoaded(targetSongId, immediateLyrics)
+
+            if (immediateLyrics != null) {
+                val alreadyTranslated = immediateLyrics.synced?.any { !it.translation.isNullOrBlank() } == true ||
+                    immediateLyrics.plain?.any { '\n' in it } == true
+                val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
+                    .getOrDefault(false)
+                if (!alreadyTranslated && geminiEnabled) {
+                    val enriched = try {
+                        withContext(Dispatchers.IO) {
+                            musicRepository.enrichLyricsWithGemini(song, immediateLyrics)
+                        }
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Exception) {
+                        immediateLyrics
+                    }
+                    if (enriched != immediateLyrics) {
+                        loadCallback?.onLyricsLoaded(targetSongId, enriched)
+                    }
+                }
+            }
         }
     }
 
@@ -293,10 +315,8 @@ class LyricsStateHolder @Inject constructor(
                 areFromRemote = true,
                 remoteProvider = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(result.record.providerName)
             )
-            val enriched = withContext(Dispatchers.IO) {
-                musicRepository.enrichLyricsWithGemini(currentSong, remoteLyrics)
-            }
-            _searchUiState.value = LyricsSearchUiState.Success(enriched)
+            // Apply picked lyrics immediately without blocking UI on AI translation.
+            _searchUiState.value = LyricsSearchUiState.Success(remoteLyrics)
 
             currentSong.id.toLongOrNull()?.let { songId ->
                 musicRepository.updateLyrics(songId, result.rawLyrics)
@@ -304,9 +324,22 @@ class LyricsStateHolder @Inject constructor(
 
             val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(currentSong, result.rawLyrics)
             val updatedSong = currentSong.withPersistedLyrics(result.rawLyrics, refreshedAlbumArtUri)
-            musicRepository.cacheLyrics(updatedSong, enriched)
+            musicRepository.cacheLyrics(updatedSong, remoteLyrics)
 
-            _songUpdates.emit(updatedSong to enriched)
+            _songUpdates.emit(updatedSong to remoteLyrics)
+
+            val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
+                .getOrDefault(false)
+            if (geminiEnabled) {
+                val enriched = withContext(Dispatchers.IO) {
+                    musicRepository.enrichLyricsWithGemini(updatedSong, remoteLyrics)
+                }
+                if (enriched != remoteLyrics) {
+                    musicRepository.cacheLyrics(updatedSong, enriched)
+                    _searchUiState.value = LyricsSearchUiState.Success(enriched)
+                    _songUpdates.emit(updatedSong to enriched)
+                }
+            }
         }
     }
 

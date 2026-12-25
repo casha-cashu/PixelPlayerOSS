@@ -199,10 +199,12 @@ class LyricsWordHighlightTest {
     }
 
     @Test
-    fun wordEmphasis_popsAtTheStartAndSettlesQuickly() {
-        assertEquals(1.08f, resolveWordEmphasisScale(1_000, 1_000, 3_000, motionEnabled = true), 0.001f)
-        assertEquals(1f, resolveWordEmphasisScale(1_300, 1_000, 3_000, motionEnabled = true), 0f)
-        assertEquals(1f, resolveWordEmphasisScale(1_000, 1_000, 3_000, motionEnabled = false), 0f)
+    fun wordEmphasis_breathesSmoothlyWithoutPercussiveJump() {
+        assertEquals(1f, resolveWordEmphasisScale(1_000, 1_000, 3_000, motionEnabled = true), 0.001f)
+        val midPeak = resolveWordEmphasisScale(1_147, 1_000, 3_000, motionEnabled = true)
+        assertTrue(midPeak in 1.035f..1.046f)
+        assertEquals(1f, resolveWordEmphasisScale(1_450, 1_000, 3_000, motionEnabled = true), 0.001f)
+        assertEquals(1f, resolveWordEmphasisScale(1_147, 1_000, 3_000, motionEnabled = false), 0f)
     }
 
     @Test
@@ -227,41 +229,42 @@ class LyricsWordHighlightTest {
     }
 
     @Test
-    fun horizontalShift_pushesNeighborsOutwardWithoutMovingActiveWordWhenMiddle() {
-        val leftShift = resolveClusterHorizontalShiftPx(
+    fun horizontalShift_staysZeroInsideSafeGapAndOnlyShiftsExcessOverhang() {
+        val noShiftInsideGap = resolveClusterHorizontalShiftPx(
             index = 0,
             activeIndex = 1,
             activeWidthPx = 100,
-            activeScale = 1.08f,
-            extraGapPx = 4f,
+            activeScale = 1.045f,
+            safeHalfGapPx = 6f,
             lyricsAlignment = "center",
             hasLeftNeighborOnRow = true,
             hasRightNeighborOnRow = true
         )
-        val activeShift = resolveClusterHorizontalShiftPx(
-            index = 1,
+        assertEquals(0f, noShiftInsideGap, 0.01f)
+
+        val leftExcessShift = resolveClusterHorizontalShiftPx(
+            index = 0,
             activeIndex = 1,
-            activeWidthPx = 100,
-            activeScale = 1.08f,
-            extraGapPx = 4f,
+            activeWidthPx = 400,
+            activeScale = 1.05f,
+            safeHalfGapPx = 4f,
             lyricsAlignment = "center",
             hasLeftNeighborOnRow = true,
             hasRightNeighborOnRow = true
         )
-        val rightShift = resolveClusterHorizontalShiftPx(
+        val rightExcessShift = resolveClusterHorizontalShiftPx(
             index = 2,
             activeIndex = 1,
-            activeWidthPx = 100,
-            activeScale = 1.08f,
-            extraGapPx = 4f,
+            activeWidthPx = 400,
+            activeScale = 1.05f,
+            safeHalfGapPx = 4f,
             lyricsAlignment = "center",
             hasLeftNeighborOnRow = true,
             hasRightNeighborOnRow = true
         )
 
-        assertEquals(-8f, leftShift, 0.01f)
-        assertEquals(0f, activeShift, 0.01f)
-        assertEquals(8f, rightShift, 0.01f)
+        assertEquals(-6f, leftExcessShift, 0.01f)
+        assertEquals(6f, rightExcessShift, 0.01f)
     }
 
     @Test
@@ -269,9 +272,9 @@ class LyricsWordHighlightTest {
         val activeShift = resolveClusterHorizontalShiftPx(
             index = 0,
             activeIndex = 0,
-            activeWidthPx = 100,
-            activeScale = 1.08f,
-            extraGapPx = 4f,
+            activeWidthPx = 400,
+            activeScale = 1.05f,
+            safeHalfGapPx = 4f,
             lyricsAlignment = "left",
             hasLeftNeighborOnRow = false,
             hasRightNeighborOnRow = true
@@ -279,16 +282,16 @@ class LyricsWordHighlightTest {
         val nextShift = resolveClusterHorizontalShiftPx(
             index = 1,
             activeIndex = 0,
-            activeWidthPx = 100,
-            activeScale = 1.08f,
-            extraGapPx = 4f,
+            activeWidthPx = 400,
+            activeScale = 1.05f,
+            safeHalfGapPx = 4f,
             lyricsAlignment = "left",
             hasLeftNeighborOnRow = false,
             hasRightNeighborOnRow = true
         )
 
-        assertEquals(2f, activeShift, 0.01f)
-        assertEquals(10f, nextShift, 0.01f)
+        assertEquals(3f, activeShift, 0.01f)
+        assertEquals(9f, nextShift, 0.01f)
     }
 
     @Test

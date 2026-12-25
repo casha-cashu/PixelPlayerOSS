@@ -38,7 +38,7 @@
     <string name="about_support_cta">Поддержать на GitHub</string>
     <string name="about_support_eyebrow">GitHub Sponsors</string>
     <string name="about_tagline">Свободный FOSS-форк без жёстких ограничений: AI-перевод Gemini, 6 провайдеров текстов и загрузчик DeezLoad.</string>
-    <string name="about_unbound_card_title">Возможности форка PixelPlayer Unbound</string>
+    <string name="about_unbound_card_title">Возможности PixelPlayer Extended</string>
     <string name="about_unbound_card_body">Полноценный форк PixelPlayerOSS без пуристских ограничений оригинала: перевод и транслитерация через Gemini AI, пословная синхронизация из 6 источников, кэш цветовых палитр и массовый загрузчик из @deezload2bot.</string>
     <string name="about_version_format">Версия v%1$s</string>
     <string name="accounts_unable_open_screen">Сейчас невозможно открыть этот экран.</string>

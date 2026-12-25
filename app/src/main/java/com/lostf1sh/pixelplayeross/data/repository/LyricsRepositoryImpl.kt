@@ -171,8 +171,8 @@ class LyricsRepositoryImpl @Inject constructor(
         private const val MAX_CALLS_PER_MINUTE = 30
         private const val NETWORK_RETRY_ATTEMPTS = 3
         private const val NETWORK_RETRY_INITIAL_DELAY_MS = 500L
-        private const val AUTO_REMOTE_TIMEOUT_MS = 4_500L
-        private const val AUTO_SYNCED_HEDGE_MS = 1_100L
+        private const val AUTO_REMOTE_TIMEOUT_MS = 2_000L
+        private const val AUTO_SYNCED_HEDGE_MS = 500L
 
         private val BRACKETED_QUALIFIER_REGEX = Regex("""[\(\[\{\uFF08\uFF3B\uFF5B\u3010\u300E\u300C\u3014\u3008\u300A]([^)\]\}\uFF09\uFF3D\uFF5D\u3011\u300F\u300D\u3015\u3009\u300B]*)[\)\]\}\uFF09\uFF3D\uFF5D\u3011\u300F\u300D\u3015\u3009\u300B]""")
         private val FEATURE_QUALIFIER_REGEX = Regex("""\b(feat(?:uring)?|ft)\.?\b""", RegexOption.IGNORE_CASE)
@@ -387,6 +387,29 @@ class LyricsRepositoryImpl @Inject constructor(
         song: Song,
         sourcePreference: LyricsSourcePreference,
         forceRefresh: Boolean
+    ): Lyrics? = getLyricsInternal(
+        song = song,
+        sourcePreference = sourcePreference,
+        forceRefresh = forceRefresh,
+        applyOnlineGemini = true
+    )
+
+    override suspend fun getLyricsImmediate(
+        song: Song,
+        sourcePreference: LyricsSourcePreference,
+        forceRefresh: Boolean
+    ): Lyrics? = getLyricsInternal(
+        song = song,
+        sourcePreference = sourcePreference,
+        forceRefresh = forceRefresh,
+        applyOnlineGemini = false
+    )
+
+    private suspend fun getLyricsInternal(
+        song: Song,
+        sourcePreference: LyricsSourcePreference,
+        forceRefresh: Boolean,
+        applyOnlineGemini: Boolean
     ): Lyrics? = withContext(Dispatchers.IO) {
         val cacheKey = generateCacheKey(song.id)
         
@@ -416,9 +439,17 @@ class LyricsRepositoryImpl @Inject constructor(
                 } else {
                     storedLyrics
                 }
-                val (enriched, cacheInMemory) = applyStoredAndAutoGemini(song, lyrics)
-                if (cacheInMemory) {
-                    lyricsCache.put(cacheKey, enriched)
+                val (enriched, cacheInMemory) = if (applyOnlineGemini) {
+                    applyStoredAndAutoGemini(song, lyrics)
+                } else {
+                    applyCachedGeminiOnly(song, lyrics, getDefaultTargetLanguage()) to false
+                }
+                if (cacheInMemory || !applyOnlineGemini) {
+                    if (enriched.hasAnyTranslationOrRomanization()) {
+                        lyricsCache.put(cacheKey, enriched)
+                    } else if (cacheInMemory) {
+                        lyricsCache.put(cacheKey, enriched)
+                    }
                 }
                 Timber.tag(TAG).d("===== RETURNING STORED LYRICS WITHOUT REMOTE FETCH =====")
                 return@withContext enriched
@@ -456,8 +487,12 @@ class LyricsRepositoryImpl @Inject constructor(
 
                     persistFetchedLyricsToDiskAndDb(song, lyrics, sourceName.lowercase(Locale.ROOT))
 
-                    val (enriched, cacheInMemory) = applyStoredAndAutoGemini(song, lyrics)
-                    if (cacheInMemory) {
+                    val (enriched, cacheInMemory) = if (applyOnlineGemini) {
+                        applyStoredAndAutoGemini(song, lyrics)
+                    } else {
+                        applyCachedGeminiOnly(song, lyrics, getDefaultTargetLanguage()) to false
+                    }
+                    if (cacheInMemory || enriched.hasAnyTranslationOrRomanization()) {
                         lyricsCache.put(cacheKey, enriched)
                     }
 
@@ -553,7 +588,7 @@ class LyricsRepositoryImpl @Inject constructor(
                 val batchChannel = Channel<List<LrcLibResponse>>(capacity = 2)
                 val lrclibJob = launch {
                     var lrclib = if (useLrclib) {
-                        runSearchStrategiesFast(searchStrategies, maxAttempts = 2)
+                        runSearchStrategiesFast(searchStrategies, maxAttempts = 1)
                     } else {
                         emptyList()
                     }

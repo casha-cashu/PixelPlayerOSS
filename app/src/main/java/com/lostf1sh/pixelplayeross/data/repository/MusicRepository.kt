@@ -307,6 +307,12 @@ interface MusicRepository {
         forceRefresh: Boolean = false
     ): Lyrics?
 
+    suspend fun getLyricsImmediate(
+        song: Song,
+        sourcePreference: LyricsSourcePreference = LyricsSourcePreference.EMBEDDED_FIRST,
+        forceRefresh: Boolean = false
+    ): Lyrics? = getLyrics(song, sourcePreference, forceRefresh)
+
     suspend fun getStoredLyrics(song: Song): Pair<Lyrics, String>?
 
     suspend fun getLyricsFromRemote(song: Song): Result<Pair<Lyrics, String>>

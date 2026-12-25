@@ -96,8 +96,10 @@ internal data class ClusterHighlightFrame(
 
 /** How long the last syllable of a line sweeps when the file gives no end for it. */
 internal const val MAX_TRAILING_SYLLABLE_SWEEP_MS = 1_200L
-private const val MAX_WORD_EMPHASIS_DURATION_MS = 240L
-private const val ACTIVE_WORD_SCALE_DELTA = 0.08f
+private const val MAX_WORD_EMPHASIS_DURATION_MS = 420L
+private const val ACTIVE_WORD_SCALE_DELTA = 0.045f
+private const val ACTIVE_WORD_MIN_SCALE_DELTA = 0.015f
+private const val ACTIVE_WORD_LIFT_DP = 1.5f
 
 /** Width of the soft sweep edge, relative to the font size. */
 private const val SWEEP_FEATHER_EM = 0.5f
@@ -158,8 +160,38 @@ internal fun resolveClusterHighlightFrame(
 }
 
 /**
- * A short pop when a word starts, settling within [MAX_WORD_EMPHASIS_DURATION_MS]. Applied in a
- * graphics layer so it never changes layout; reduced-motion users always get the stable 1x size.
+ * Soft sinusoidal breathing intensity in `[0f, 1f]` so a word swells gently in and back down
+ * without a sudden percussive jump on frame 0 — keeps calm/melancholic tracks smooth while
+ * still highlighting longer sung syllables gracefully.
+ */
+internal fun resolveWordEmphasisSwell(
+    positionMs: Long,
+    wordStartMs: Long,
+    wordEndMs: Long,
+    motionEnabled: Boolean
+): Float {
+    if (!motionEnabled || positionMs < wordStartMs) return 0f
+    val rawDurationMs = (wordEndMs - wordStartMs).coerceAtLeast(1L)
+    val effectDurationMs = rawDurationMs.coerceIn(140L, MAX_WORD_EMPHASIS_DURATION_MS)
+    val progress = ((positionMs - wordStartMs).toFloat() / effectDurationMs.toFloat())
+    if (progress <= 0f || progress >= 1f) return 0f
+
+    // Smooth ease-in up to ~35% of the window, gentle release across the remaining ~65%.
+    val shapedPhase = if (progress < 0.35f) {
+        val t = progress / 0.35f
+        val smooth = t * t * (3f - 2f * t)
+        smooth * 0.5f
+    } else {
+        val t = (progress - 0.35f) / 0.65f
+        val smooth = t * t * (3f - 2f * t)
+        0.5f + smooth * 0.5f
+    }
+    return kotlin.math.sin(shapedPhase * Math.PI).toFloat().coerceIn(0f, 1f)
+}
+
+/**
+ * Duration-adaptive word scale using [resolveWordEmphasisSwell]: fast short words breathe subtly
+ * (+1.5%), held/calm notes rise up to +4.5% smoothly without feeling jumpy.
  */
 internal fun resolveWordEmphasisScale(
     positionMs: Long,
@@ -167,47 +199,46 @@ internal fun resolveWordEmphasisScale(
     wordEndMs: Long,
     motionEnabled: Boolean
 ): Float {
-    if (!motionEnabled || positionMs < wordStartMs) return 1f
-    val emphasisEnd = minOf(wordEndMs, wordStartMs + MAX_WORD_EMPHASIS_DURATION_MS)
-        .coerceAtLeast(wordStartMs + 1L)
-    val progress = ((positionMs - wordStartMs).toFloat() / (emphasisEnd - wordStartMs).toFloat())
-        .coerceIn(0f, 1f)
-    return 1f + ACTIVE_WORD_SCALE_DELTA * (1f - progress)
+    val swell = resolveWordEmphasisSwell(positionMs, wordStartMs, wordEndMs, motionEnabled)
+    if (swell <= 0f) return 1f
+    val durationFactor = (((wordEndMs - wordStartMs) - 180L).toFloat() / 260f).coerceIn(0f, 1f)
+    val amplitude = lerp(ACTIVE_WORD_MIN_SCALE_DELTA, ACTIVE_WORD_SCALE_DELTA, durationFactor)
+    return 1f + amplitude * swell
 }
 
 /**
- * Horizontal translation (in pixels) applied inside [Modifier.graphicsLayer] so an active scaled
- * word gently pushes neighbors on the same visual row apart without triggering FlowRow reflow or
- * line jumps.
+ * Horizontal translation (in pixels) applied inside [Modifier.graphicsLayer] ONLY for the excess
+ * overhang beyond [safeHalfGapPx] (so typical words inside a 5.dp gap never shift neighbors
+ * horizontally, eliminating jarring accordion jitter).
  */
 internal fun resolveClusterHorizontalShiftPx(
     index: Int,
     activeIndex: Int,
     activeWidthPx: Int,
     activeScale: Float,
-    extraGapPx: Float,
+    safeHalfGapPx: Float,
     lyricsAlignment: String,
     hasLeftNeighborOnRow: Boolean,
     hasRightNeighborOnRow: Boolean
 ): Float {
     if (activeIndex < 0 || activeScale <= 1.0001f || activeWidthPx <= 0) return 0f
-    val intensity = ((activeScale - 1f) / ACTIVE_WORD_SCALE_DELTA).coerceIn(0f, 1f)
     val halfOverhang = activeWidthPx * (activeScale - 1f) * 0.5f
-    val pushPx = halfOverhang + (extraGapPx * intensity)
+    val excessPushPx = (halfOverhang - safeHalfGapPx).coerceAtLeast(0f)
+    if (excessPushPx <= 0.1f) return 0f
 
     return when {
         lyricsAlignment == "left" && !hasLeftNeighborOnRow -> when {
-            index == activeIndex -> halfOverhang * 0.5f
-            index > activeIndex -> pushPx + halfOverhang * 0.5f
+            index == activeIndex -> excessPushPx * 0.5f
+            index > activeIndex -> excessPushPx * 1.5f
             else -> 0f
         }
         lyricsAlignment == "right" && !hasRightNeighborOnRow -> when {
-            index == activeIndex -> -halfOverhang * 0.5f
-            index < activeIndex -> -(pushPx + halfOverhang * 0.5f)
+            index == activeIndex -> -excessPushPx * 0.5f
+            index < activeIndex -> -excessPushPx * 1.5f
             else -> 0f
         }
-        index < activeIndex -> -pushPx
-        index > activeIndex -> pushPx
+        index < activeIndex -> -excessPushPx
+        index > activeIndex -> excessPushPx
         else -> 0f
     }
 }
@@ -278,7 +309,7 @@ internal fun SyncedWordFlow(
     val hasTightUnspacedClusters = remember(clusters) {
         clusters.drop(1).any { !it.hasLeadingSpace }
     }
-    val itemSpacingDp = if (hasTightUnspacedClusters) 0.dp else 4.dp
+    val itemSpacingDp = if (hasTightUnspacedClusters) 0.dp else 5.dp
     val activeCluster = activeClusterIndex.takeIf { it in clusters.indices }?.let { clusters[it] }
     val activeNextClusterStartMs = activeClusterIndex.takeIf { it >= 0 }?.let { clusterStartTimes.getOrNull(it + 1) }
 
@@ -322,6 +353,7 @@ internal fun SyncedWordFlow(
                     highlightStyle = highlightStyle,
                     emphasisEnabled = emphasisEnabled,
                     lyricsAlignment = lyricsAlignment,
+                    hasTightUnspacedClusters = hasTightUnspacedClusters,
                     textAlign = textAlign,
                     modifier = if (spaceStartDp > 0.dp || spaceEndDp > 0.dp) {
                         Modifier.padding(start = spaceStartDp, end = spaceEndDp)
@@ -361,6 +393,7 @@ private fun LyricWordCluster(
     highlightStyle: LyricsWordHighlightStyle,
     emphasisEnabled: Boolean,
     lyricsAlignment: String,
+    hasTightUnspacedClusters: Boolean,
     textAlign: TextAlign,
     modifier: Modifier = Modifier
 ) {
@@ -369,7 +402,10 @@ private fun LyricWordCluster(
     val featherPx = remember(style.fontSize, density) {
         with(density) { if (style.fontSize.isSpecified) style.fontSize.toPx() * SWEEP_FEATHER_EM else 8.dp.toPx() }
     }
-    val extraGapPx = remember(density) { with(density) { 2.dp.toPx() } }
+    val safeHalfGapPx = remember(density, hasTightUnspacedClusters) {
+        with(density) { if (hasTightUnspacedClusters) 0.5.dp.toPx() else 2.2.dp.toPx() }
+    }
+    val maxLiftPx = remember(density) { with(density) { ACTIVE_WORD_LIFT_DP.dp.toPx() } }
     val layoutHolder = remember { TextLayoutHolder() }
 
     val layoutMeasureModifier = Modifier.onPlaced { coordinates ->
@@ -383,15 +419,23 @@ private fun LyricWordCluster(
     val emphasisModifier = if (emphasisEnabled && activeCluster != null && activeClusterIndex >= 0) {
         Modifier.graphicsLayer {
             val posMs = positionProvider()
+            val activeEndMs = activeNextClusterStartMs ?: lineEndMs
+            val activeSwell = resolveWordEmphasisSwell(
+                positionMs = posMs,
+                wordStartMs = activeCluster.startTimeMs,
+                wordEndMs = activeEndMs,
+                motionEnabled = true
+            )
             val activeScale = resolveWordEmphasisScale(
                 positionMs = posMs,
                 wordStartMs = activeCluster.startTimeMs,
-                wordEndMs = activeNextClusterStartMs ?: lineEndMs,
+                wordEndMs = activeEndMs,
                 motionEnabled = true
             )
             if (isActive) {
                 scaleX = activeScale
                 scaleY = activeScale
+                translationY = -maxLiftPx * activeSwell
             }
             val myY = clusterRowY.getOrElse(index) { Int.MIN_VALUE }
             val activeY = clusterRowY.getOrElse(activeClusterIndex) { Int.MIN_VALUE }
@@ -407,7 +451,7 @@ private fun LyricWordCluster(
                     activeIndex = activeClusterIndex,
                     activeWidthPx = clusterWidthsPx.getOrElse(activeClusterIndex) { 0 },
                     activeScale = activeScale,
-                    extraGapPx = extraGapPx,
+                    safeHalfGapPx = safeHalfGapPx,
                     lyricsAlignment = lyricsAlignment,
                     hasLeftNeighborOnRow = hasLeft,
                     hasRightNeighborOnRow = hasRight

@@ -125,10 +125,10 @@ private data class Contributor(
 
 private val ForkMaintainer = Contributor(
     id = "casha-cashu",
-    displayName = "PixelPlayer Unbound (@casha-cashu)",
-    role = "Unbound Fork Maintainer",
-    detail = "Unrestricted OSS fork: Gemini AI lyrics (Helium / Hydrogen / 3.8 Flash), 6x word-synced providers, fast adaptive palettes & Telegram DeezLoad downloader.",
-    badge = "Unbound Edition",
+    displayName = "PixelPlayer Extended (@casha-cashu)",
+    role = "Extended Fork Maintainer",
+    detail = "Extended OSS fork: Gemini AI lyrics (Helium / Hydrogen / 3.8 Flash), 6x word-synced providers, fast adaptive palettes & Telegram DeezLoad downloader.",
+    badge = "Extended",
     avatarUrl = "https://github.com/casha-cashu.png",
     iconRes = R.drawable.round_developer_board_24,
     githubUrl = "https://github.com/casha-cashu/PixelPlayerOSS",
@@ -341,7 +341,7 @@ fun AboutScreen(
                 )
             }
 
-            item(key = "unbound_edition_card") {
+            item(key = "extended_edition_card") {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()

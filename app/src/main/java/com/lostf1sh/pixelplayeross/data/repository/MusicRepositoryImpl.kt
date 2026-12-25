@@ -1036,6 +1036,14 @@ class MusicRepositoryImpl @Inject constructor(
         return lyricsRepository.getLyrics(song, sourcePreference, forceRefresh)
     }
 
+    override suspend fun getLyricsImmediate(
+        song: Song,
+        sourcePreference: LyricsSourcePreference,
+        forceRefresh: Boolean
+    ): Lyrics? {
+        return lyricsRepository.getLyricsImmediate(song, sourcePreference, forceRefresh)
+    }
+
     override suspend fun getStoredLyrics(song: Song): Pair<Lyrics, String>? {
         return lyricsRepository.getStoredLyrics(song)
     }

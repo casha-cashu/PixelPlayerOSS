@@ -56,9 +56,9 @@ class ExternalLyricsProvidersClient @Inject constructor(
         private const val MAX_SCRIPT_BYTES = 8 * 1024 * 1024
         private const val MAX_DURATION_DIFF_SEC = 5.0
         private const val MAX_APPLE_CANDIDATES = 2
-        private const val AUTO_PROVIDER_BATCH_TIMEOUT_MS = 3_200L
-        private const val PICKER_PROVIDER_BATCH_TIMEOUT_MS = 4_800L
-        private const val SYNCED_HEDGE_WAIT_MS = 900L
+        private const val AUTO_PROVIDER_BATCH_TIMEOUT_MS = 1_800L
+        private const val PICKER_PROVIDER_BATCH_TIMEOUT_MS = 3_800L
+        private const val SYNCED_HEDGE_WAIT_MS = 450L
 
         const val PROVIDER_ID_LRCLIB = "lrclib"
         const val PROVIDER_ID_BETTER_LYRICS = "better_lyrics"
@@ -88,9 +88,9 @@ class ExternalLyricsProvidersClient @Inject constructor(
 
     private val client: OkHttpClient by lazy {
         okHttpClient.newBuilder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(3_500, TimeUnit.MILLISECONDS)
             .build()
     }
 

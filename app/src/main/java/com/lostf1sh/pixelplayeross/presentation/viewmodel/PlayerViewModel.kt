@@ -5111,8 +5111,7 @@ class PlayerViewModel @Inject constructor(
             }
             return
         }
-        val hasExistingTranslation = currentLyrics.synced?.any { !it.translation.isNullOrBlank() } == true
-        if (hasExistingTranslation) {
+        if (currentLyrics.isAiTranslated) {
             viewModelScope.launch {
                 _toastEvents.emit(context.getString(R.string.lyrics_translate_already_translated))
             }

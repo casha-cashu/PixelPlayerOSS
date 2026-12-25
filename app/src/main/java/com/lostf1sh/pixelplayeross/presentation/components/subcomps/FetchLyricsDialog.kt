@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -346,6 +348,7 @@ private fun PickResultContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResultItemCard(
     result: LyricsSearchResult,
@@ -384,27 +387,43 @@ private fun ResultItemCard(
 
             Spacer(modifier = Modifier.width(16.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = result.record.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(
+                        R.string.presentation_batch_g_list_song_artist_album,
+                        result.record.artistName,
+                        result.record.albumName
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                val isWordSynced = result.lyrics.synced?.let { syncedLines ->
+                    syncedLines.any { line ->
+                        (line.words?.let { w -> w.size >= 2 && w.map { it.time }.distinct().size >= 2 } == true) ||
+                            (line.background?.words?.let { w -> w.size >= 2 && w.map { it.time }.distinct().size >= 2 } == true)
+                    }
+                } ?: result.record.hasWordSyncedContent
+                val providerLabel = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(result.record.providerName)
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = result.record.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f, fill = false),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val isWordSynced = result.lyrics.synced?.let { syncedLines ->
-                        syncedLines.any { line ->
-                            (line.words?.let { w -> w.size >= 2 && w.map { it.time }.distinct().size >= 2 } == true) ||
-                                (line.background?.words?.let { w -> w.size >= 2 && w.map { it.time }.distinct().size >= 2 } == true)
-                        }
-                    } ?: result.record.hasWordSyncedContent
-                    val providerLabel = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(result.record.providerName)
                     if (hasSyncedLyrics) {
                         val badgeLabel = if (isWordSynced) {
                             stringResource(R.string.lyrics_word_synced_badge)
@@ -420,6 +439,7 @@ private fun ResultItemCard(
                                 text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -438,17 +458,6 @@ private fun ResultItemCard(
                         )
                     }
                 }
-                Text(
-                    text = stringResource(
-                        R.string.presentation_batch_g_list_song_artist_album,
-                        result.record.artistName,
-                        result.record.albumName
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

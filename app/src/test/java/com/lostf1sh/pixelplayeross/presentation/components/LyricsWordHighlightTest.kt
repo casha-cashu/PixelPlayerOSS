@@ -1,7 +1,9 @@
 package com.lostf1sh.pixelplayeross.presentation.components
 
+import com.lostf1sh.pixelplayeross.data.model.Lyrics
 import com.lostf1sh.pixelplayeross.data.model.SyncedLine
 import com.lostf1sh.pixelplayeross.data.model.SyncedWord
+import com.lostf1sh.pixelplayeross.data.model.hasSubstantialTranslation
 import com.lostf1sh.pixelplayeross.utils.LyricsUtils
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -304,5 +306,38 @@ class LyricsWordHighlightTest {
         val clusters = requireNotNull(buildLyricClusters(words))
         assertEquals(listOf("私", "の", "心"), clusters.map { it.text })
         assertEquals(listOf(false, false, false), clusters.map { it.hasLeadingSpace })
+    }
+
+    @Test
+    fun hasSubstantialTranslation_ignoresSingleOverlappingPairedLine() {
+        val partiallyPaired = Lyrics(
+            synced = listOf(
+                SyncedLine(1000, "Line 1"),
+                SyncedLine(2000, "Line 2", translation = "Overlay vocal line"),
+                SyncedLine(3000, "Line 3"),
+                SyncedLine(4000, "Line 4"),
+                SyncedLine(5000, "Line 5")
+            )
+        )
+        assertFalse(partiallyPaired.hasSubstantialTranslation("ru"))
+
+        val allEnglishBackingVocals = Lyrics(
+            synced = listOf(
+                SyncedLine(1000, "Wait", translation = "(Wait for me)"),
+                SyncedLine(2000, "Run", translation = "(Run away)"),
+                SyncedLine(3000, "Now", translation = "(Right now)")
+            )
+        )
+        assertFalse(allEnglishBackingVocals.hasSubstantialTranslation("ru"))
+
+        val fullyTranslated = Lyrics(
+            synced = listOf(
+                SyncedLine(1000, "Line 1", translation = "Строка 1"),
+                SyncedLine(2000, "Line 2", translation = "Строка 2"),
+                SyncedLine(3000, "Line 3", translation = "Строка 3"),
+                SyncedLine(4000, "Line 4")
+            )
+        )
+        assertTrue(fullyTranslated.hasSubstantialTranslation("ru"))
     }
 }

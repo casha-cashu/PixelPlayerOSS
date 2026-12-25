@@ -2083,7 +2083,7 @@ class LyricsRepositoryImpl @Inject constructor(
                 line
             }
         }
-        return lyrics.copy(synced = enrichedSynced)
+        return lyrics.copy(synced = enrichedSynced, isAiTranslated = true)
     }
 
     private fun applyGeminiItemsToPlain(
@@ -2104,7 +2104,7 @@ class LyricsRepositoryImpl @Inject constructor(
                 orig
             }
         }
-        return lyrics.copy(plain = enrichedPlain)
+        return lyrics.copy(plain = enrichedPlain, isAiTranslated = true)
     }
 
     private fun stableSongKeyHash(song: Song): String? {

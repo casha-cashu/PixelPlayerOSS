@@ -5,6 +5,7 @@ import com.lostf1sh.pixelplayeross.data.media.AudioMetadataReader
 import com.lostf1sh.pixelplayeross.data.media.CoverArtUpdate
 import com.lostf1sh.pixelplayeross.data.media.SongMetadataEditor
 import com.lostf1sh.pixelplayeross.data.model.Lyrics
+import com.lostf1sh.pixelplayeross.data.model.hasSubstantialTranslation
 import com.lostf1sh.pixelplayeross.data.model.LyricsSourcePreference
 import com.lostf1sh.pixelplayeross.data.model.Song
 import com.lostf1sh.pixelplayeross.data.preferences.UserPreferencesRepository
@@ -135,8 +136,7 @@ class LyricsStateHolder @Inject constructor(
             loadCallback?.onLyricsLoaded(targetSongId, immediateLyrics)
 
             if (immediateLyrics != null) {
-                val alreadyTranslated = immediateLyrics.synced?.any { !it.translation.isNullOrBlank() } == true ||
-                    immediateLyrics.plain?.any { '\n' in it } == true
+                val alreadyTranslated = immediateLyrics.hasSubstantialTranslation()
                 val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
                     .getOrDefault(false)
                 if (!alreadyTranslated && geminiEnabled) {

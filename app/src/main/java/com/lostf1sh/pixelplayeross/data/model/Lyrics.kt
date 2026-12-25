@@ -17,7 +17,8 @@ data class Lyrics(
     val plain: List<String>? = null,
     val synced: List<SyncedLine>? = null,
     val areFromRemote: Boolean = false,
-    val remoteProvider: String? = null
+    val remoteProvider: String? = null,
+    val isAiTranslated: Boolean = false
 )
 
 fun List<SyncedWord>?.hasDistinctWordTimings(): Boolean {
@@ -35,6 +36,68 @@ fun SyncedLine.hasRealWordTimings(): Boolean =
 
 fun List<SyncedLine>.hasRealWordTimings(): Boolean =
     any { it.hasRealWordTimings() }
+
+/**
+ * Returns true when this lyrics object was AI-translated OR when at least half of non-blank lines
+ * carry a translation matching the target script (so English backing-vocal / overlay lines paired
+ * by identical LRC timestamp are not mistaken for e.g. a Russian translation).
+ */
+fun Lyrics.hasSubstantialTranslation(targetLanguageCode: String? = java.util.Locale.getDefault().language): Boolean {
+    if (isAiTranslated) return true
+
+    val syncedLines = synced
+    if (!syncedLines.isNullOrEmpty()) {
+        val nonBlankCount = syncedLines.count { it.line.isNotBlank() }
+        if (nonBlankCount == 0) return false
+        val translatedLines = syncedLines
+            .filter { it.line.isNotBlank() && !it.translation.isNullOrBlank() }
+            .mapNotNull { it.translation }
+        val enoughLines = if (nonBlankCount <= 2) {
+            translatedLines.size == nonBlankCount
+        } else {
+            translatedLines.size * 2 >= nonBlankCount
+        }
+        if (!enoughLines) return false
+        return matchesTargetLanguageScript(translatedLines, targetLanguageCode)
+    }
+    val plainLines = plain
+    if (!plainLines.isNullOrEmpty()) {
+        val nonBlankCount = plainLines.count { it.isNotBlank() }
+        if (nonBlankCount == 0) return false
+        val translatedLines = plainLines.filter { '\n' in it }.map { it.substringAfter('\n') }
+        val enoughLines = if (nonBlankCount <= 2) {
+            translatedLines.size == nonBlankCount
+        } else {
+            translatedLines.size * 2 >= nonBlankCount
+        }
+        if (!enoughLines) return false
+        return matchesTargetLanguageScript(translatedLines, targetLanguageCode)
+    }
+    return false
+}
+
+private fun matchesTargetLanguageScript(samples: List<String>, rawLanguageCode: String?): Boolean {
+    val lang = rawLanguageCode?.trim()?.lowercase(java.util.Locale.ROOT)?.substringBefore('-').orEmpty()
+    val joined = samples.joinToString(" ")
+    if (joined.isBlank()) return false
+
+    return when (lang) {
+        "ru", "uk", "be", "bg", "sr", "kk", "ky", "mk" ->
+            joined.any { ch -> Character.UnicodeBlock.of(ch) == Character.UnicodeBlock.CYRILLIC }
+        "ja" -> joined.any { ch ->
+            val block = Character.UnicodeBlock.of(ch)
+            block == Character.UnicodeBlock.HIRAGANA ||
+                block == Character.UnicodeBlock.KATAKANA ||
+                block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS
+        }
+        "zh" -> joined.any { ch -> Character.UnicodeBlock.of(ch) == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS }
+        "ko" -> joined.any { ch -> Character.UnicodeBlock.of(ch) == Character.UnicodeBlock.HANGUL_SYLLABLES }
+        "ar", "fa" -> joined.any { ch -> Character.UnicodeBlock.of(ch) == Character.UnicodeBlock.ARABIC }
+        "hi" -> joined.any { ch -> Character.UnicodeBlock.of(ch) == Character.UnicodeBlock.DEVANAGARI }
+        "th" -> joined.any { ch -> Character.UnicodeBlock.of(ch) == Character.UnicodeBlock.THAI }
+        else -> true
+    }
+}
 
 @Immutable
 @Serializable

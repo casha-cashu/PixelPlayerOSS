@@ -787,11 +787,15 @@ private fun DeezLoadQueueCard(
                         null,
                         tint = MaterialTheme.colorScheme.primary
                     )
-                    DeezLoadTaskStatus.FAILED,
-                    DeezLoadTaskStatus.ACTION_REQUIRED -> Icon(
+                    DeezLoadTaskStatus.FAILED -> Icon(
                         Icons.Rounded.ErrorOutline,
                         null,
                         tint = MaterialTheme.colorScheme.error
+                    )
+                    DeezLoadTaskStatus.ACTION_REQUIRED -> Icon(
+                        Icons.Rounded.ErrorOutline,
+                        null,
+                        tint = MaterialTheme.colorScheme.tertiary
                     )
                     else -> CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
@@ -848,6 +852,17 @@ private fun DeezLoadQueueCard(
 
             val prompt = item.botPrompt
             if (prompt != null) {
+                if (!prompt.imagePath.isNullOrBlank()) {
+                    SmartImage(
+                        model = java.io.File(prompt.imagePath),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
                 Text(
                     text = prompt.messageText,
                     style = MaterialTheme.typography.bodySmall,

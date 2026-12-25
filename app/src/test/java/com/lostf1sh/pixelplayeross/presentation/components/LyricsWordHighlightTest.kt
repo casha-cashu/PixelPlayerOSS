@@ -201,10 +201,11 @@ class LyricsWordHighlightTest {
     @Test
     fun wordEmphasis_breathesSmoothlyWithoutPercussiveJump() {
         assertEquals(1f, resolveWordEmphasisScale(1_000, 1_000, 3_000, motionEnabled = true), 0.001f)
-        val midPeak = resolveWordEmphasisScale(1_147, 1_000, 3_000, motionEnabled = true)
-        assertTrue(midPeak in 1.035f..1.046f)
-        assertEquals(1f, resolveWordEmphasisScale(1_450, 1_000, 3_000, motionEnabled = true), 0.001f)
-        assertEquals(1f, resolveWordEmphasisScale(1_147, 1_000, 3_000, motionEnabled = false), 0f)
+        // Continues breathing across the whole word (e.g. halfway through a 2-second word at 2_000ms)
+        val midWord = resolveWordEmphasisScale(2_000, 1_000, 3_000, motionEnabled = true)
+        assertTrue(midWord in 1.035f..1.046f)
+        assertEquals(1f, resolveWordEmphasisScale(3_000, 1_000, 3_000, motionEnabled = true), 0.001f)
+        assertEquals(1f, resolveWordEmphasisScale(2_000, 1_000, 3_000, motionEnabled = false), 0f)
     }
 
     @Test

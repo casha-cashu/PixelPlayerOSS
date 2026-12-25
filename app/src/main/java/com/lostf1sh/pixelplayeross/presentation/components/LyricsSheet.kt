@@ -1653,8 +1653,18 @@ fun LyricLineRow(
     val animatedModifier = if (useAnimatedLyrics) {
         baseModifier
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                // Add a gentle continuous breathing wave across the entire sung line duration.
+                val lineBreathFactor = if (decorativeMotionEnabled && isCurrentLine) {
+                    val durationMs = (lineEndTimeMs - lineStartTime).coerceAtLeast(1L)
+                    val progress = ((positionProvider() - lineStartTime).toFloat() / durationMs.toFloat())
+                        .coerceIn(0f, 1f)
+                    1f + 0.022f * kotlin.math.sin(progress * Math.PI).toFloat()
+                } else {
+                    1f
+                }
+                val finalScale = scale * lineBreathFactor
+                scaleX = finalScale
+                scaleY = finalScale
                 this.alpha = alpha
                 transformOrigin = TransformOrigin(
                     pivotFractionX = when (lyricsAlignment) {

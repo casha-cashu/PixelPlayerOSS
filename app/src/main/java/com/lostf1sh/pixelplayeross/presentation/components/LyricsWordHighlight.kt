@@ -96,9 +96,9 @@ internal data class ClusterHighlightFrame(
 
 /** How long the last syllable of a line sweeps when the file gives no end for it. */
 internal const val MAX_TRAILING_SYLLABLE_SWEEP_MS = 1_200L
-private const val MAX_WORD_EMPHASIS_DURATION_MS = 420L
+private const val ACTIVE_WORD_SWELL_EDGE_MS = 150L
 private const val ACTIVE_WORD_SCALE_DELTA = 0.045f
-private const val ACTIVE_WORD_MIN_SCALE_DELTA = 0.015f
+private const val ACTIVE_WORD_MIN_SCALE_DELTA = 0.018f
 private const val ACTIVE_WORD_LIFT_DP = 1.5f
 
 /** Width of the soft sweep edge, relative to the font size. */
@@ -160,9 +160,9 @@ internal fun resolveClusterHighlightFrame(
 }
 
 /**
- * Soft sinusoidal breathing intensity in `[0f, 1f]` so a word swells gently in and back down
- * without a sudden percussive jump on frame 0 — keeps calm/melancholic tracks smooth while
- * still highlighting longer sung syllables gracefully.
+ * Soft continuous breathing intensity in `[0f, 1f]` sustained across the ENTIRE duration of the
+ * sung word (`wordStartMs..wordEndMs`) — gently inhales at the start, holds a warm gentle swell
+ * while the word is sung, and exhales smoothly at the end without ever dipping flat mid-word.
  */
 internal fun resolveWordEmphasisSwell(
     positionMs: Long,
@@ -171,22 +171,19 @@ internal fun resolveWordEmphasisSwell(
     motionEnabled: Boolean
 ): Float {
     if (!motionEnabled || positionMs < wordStartMs) return 0f
-    val rawDurationMs = (wordEndMs - wordStartMs).coerceAtLeast(1L)
-    val effectDurationMs = rawDurationMs.coerceIn(140L, MAX_WORD_EMPHASIS_DURATION_MS)
-    val progress = ((positionMs - wordStartMs).toFloat() / effectDurationMs.toFloat())
-    if (progress <= 0f || progress >= 1f) return 0f
+    val totalMs = (wordEndMs - wordStartMs).coerceAtLeast(1L)
+    if (positionMs >= wordStartMs + totalMs) return 0f
 
-    // Smooth ease-in up to ~35% of the window, gentle release across the remaining ~65%.
-    val shapedPhase = if (progress < 0.35f) {
-        val t = progress / 0.35f
-        val smooth = t * t * (3f - 2f * t)
-        smooth * 0.5f
-    } else {
-        val t = (progress - 0.35f) / 0.65f
-        val smooth = t * t * (3f - 2f * t)
-        0.5f + smooth * 0.5f
-    }
-    return kotlin.math.sin(shapedPhase * Math.PI).toFloat().coerceIn(0f, 1f)
+    val elapsed = (positionMs - wordStartMs).toFloat()
+    val edgeMs = (totalMs * 0.28f).coerceIn(1f, ACTIVE_WORD_SWELL_EDGE_MS.toFloat())
+    val overallProgress = (elapsed / totalMs.toFloat()).coerceIn(0f, 1f)
+
+    // Smooth entry and exit transitions, plus a continuous gentle breathing arc in between.
+    val attack = ((elapsed / edgeMs).coerceIn(0f, 1f)).let { it * it * (3f - 2f * it) }
+    val release = (((totalMs - elapsed) / edgeMs).coerceIn(0f, 1f)).let { it * it * (3f - 2f * it) }
+    val envelope = minOf(attack, release)
+    val arc = 0.72f + 0.28f * kotlin.math.sin(overallProgress * Math.PI).toFloat()
+    return (envelope * arc).coerceIn(0f, 1f)
 }
 
 /**

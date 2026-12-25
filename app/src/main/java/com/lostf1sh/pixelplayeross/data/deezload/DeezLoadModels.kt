@@ -101,7 +101,8 @@ sealed interface BotButton {
 
 data class BotPromptAction(
     val messageText: String,
-    val buttons: List<BotButton>
+    val buttons: List<BotButton>,
+    val imagePath: String? = null
 )
 
 enum class DeezLoadTaskStatus {

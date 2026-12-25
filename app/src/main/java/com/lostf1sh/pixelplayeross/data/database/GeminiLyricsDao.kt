@@ -10,6 +10,9 @@ interface GeminiLyricsDao {
     @Query("SELECT * FROM gemini_lyrics_cache WHERE trackKey = :trackKey")
     suspend fun getCache(trackKey: String): GeminiLyricsCacheEntity?
 
+    @Query("SELECT * FROM gemini_lyrics_cache WHERE trackKey LIKE :prefix AND originalTextHash = :textHash ORDER BY createdAtEpochMs DESC LIMIT 1")
+    suspend fun findCacheByPrefixAndHash(prefix: String, textHash: String): GeminiLyricsCacheEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCache(entity: GeminiLyricsCacheEntity)
 

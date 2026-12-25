@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ClearAll
@@ -494,12 +496,15 @@ fun LyricsSettingsScreen(
         val labelBalanced = stringResource(R.string.gemini_model_balanced)
         val presetModels = remember(labelFastest, labelBalanced) {
             listOf(
+                "gemini-helium" to "Gemini Helium ($labelFastest)",
                 "gemini-3.5-flash-lite" to "Gemini 3.5 Flash Lite ($labelFastest)",
-                "gemini-3.5-flash" to "Gemini 3.5 Flash ($labelBalanced)",
+                "gemini-4-hydrogen" to "Gemini 4 Hydrogen ($labelBalanced)",
+                "gemini-3.8-flash" to "Gemini 3.8 Flash ($labelBalanced)",
+                "gemini-3.6-flash" to "Gemini 3.6 Flash",
                 "gemini-flash-lite-latest" to "Gemini Flash Lite Latest",
                 "gemini-flash-latest" to "Gemini Flash Latest",
-                "gemini-2.5-flash" to "Gemini 2.5 Flash",
-                "gemini-2.5-pro" to "Gemini 2.5 Pro"
+                "gemini-4-argon" to "Gemini 4 Argon",
+                "gemini-4-neon" to "Gemini 4 Neon"
             )
         }
         var customModelText by remember {
@@ -512,7 +517,9 @@ fun LyricsSettingsScreen(
             title = { Text(stringResource(R.string.dialog_gemini_model_title)) },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     presetModels.forEach { (modelId, displayName) ->

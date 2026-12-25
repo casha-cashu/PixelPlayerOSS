@@ -153,4 +153,15 @@ class GeminiLyricsClientTest {
         )
         assertFalse(client.validateLyricItems(lines, items))
     }
+
+    @Test
+    fun normalizeModelName_mapsDeprecatedAliasesAndDefaultsToHelium() {
+        assertEquals("gemini-helium", GeminiLyricsClient.DEFAULT_MODEL)
+        assertEquals("gemini-helium", GeminiLyricsClient.normalizeModelName(null))
+        assertEquals("gemini-helium", GeminiLyricsClient.normalizeModelName("   "))
+        assertEquals("gemini-helium", GeminiLyricsClient.normalizeModelName("gemini-2.5-flash"))
+        assertEquals("gemini-3.8-flash", GeminiLyricsClient.normalizeModelName("gemini-3.5-flash"))
+        assertEquals("gemini-3.8-flash", GeminiLyricsClient.normalizeModelName("gemini-2.5-pro"))
+        assertEquals("gemini-4-hydrogen", GeminiLyricsClient.normalizeModelName("gemini-4-hydrogen"))
+    }
 }

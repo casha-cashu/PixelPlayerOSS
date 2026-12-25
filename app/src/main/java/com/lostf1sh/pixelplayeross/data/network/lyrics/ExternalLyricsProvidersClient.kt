@@ -1,0 +1,795 @@
+package com.lostf1sh.pixelplayeross.data.network.lyrics
+
+import android.content.Context
+import android.net.Uri
+import com.google.gson.Gson
+import com.lostf1sh.pixelplayeross.data.model.Song
+import com.lostf1sh.pixelplayeross.di.FastOkHttpClient
+import com.lostf1sh.pixelplayeross.utils.TtmlLyricsParser
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import timber.log.Timber
+import java.io.File
+import java.io.IOException
+import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.abs
+
+/**
+ * Fetches online synced/word-synced lyrics from multiple community providers
+ * (Better Lyrics, Apple Music via Paxsenix, LRCMUX, Binimum, LyricsPlus),
+ * adapting all payloads into [LrcLibResponse] for unified ranking and picker display.
+ */
+@Singleton
+class ExternalLyricsProvidersClient @Inject constructor(
+    @ApplicationContext private val context: Context,
+    @FastOkHttpClient private val okHttpClient: OkHttpClient,
+    @Suppress("unused") private val gson: Gson
+) {
+    companion object {
+        private const val TAG = "ExternalLyricsProviders"
+        private const val BETTER_LYRICS_URL = "https://lyrics-api.boidu.dev/getLyrics"
+        private const val PAXSENIX_URL = "https://lyrics.paxsenix.org/apple-music/lyrics"
+        private const val LRCMUX_URL = "https://api.lrcmux.dev/get"
+        private const val BINIMUM_URL = "https://lyrics-api.binimum.org/"
+        private const val LYRICS_PLUS_URL = "https://lyricsplus.binimum.org/v2/lyrics/get"
+        private const val APPLE_WEB_URL = "https://beta.music.apple.com"
+        private const val APPLE_SEARCH_URL = "https://amp-api.music.apple.com/v1/catalog/us/search"
+        private const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+        private const val APP_USER_AGENT = "PixelPlayerOSS/1.0 (https://github.com/PixelPlayerHQ/PixelPlayerOSS)"
+
+        private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+        private const val MAX_SCRIPT_BYTES = 8 * 1024 * 1024
+        private const val MAX_DURATION_DIFF_SEC = 5.0
+        private const val MAX_APPLE_CANDIDATES = 2
+        private const val PROVIDER_BATCH_TIMEOUT_MS = 9_000L
+
+        private val AUDIO_EXT_REGEX = Regex("""\.(mp3|m4a|flac|ogg|oga|opus|wav|aac|alac|wma)$""", RegexOption.IGNORE_CASE)
+        private val DECORATION_REGEX = Regex(
+            """\s*[(\[][^)\]]*(official|lyric|video|audio|visualizer|remaster|hq|hd)[^)\]]*[)\]]""",
+            RegexOption.IGNORE_CASE
+        )
+        private val PARENTHESES_REGEX = Regex("""\s*[(\[][^)\]]*[)\]]""")
+        private val APPLE_SCRIPT_REGEX = Regex("""/assets/index~[^/"']+\.js""")
+        private val JWT_REGEX = Regex("""eyJ[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+""")
+    }
+
+    private val client: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile
+    private var cachedAppleToken: String? = null
+    private val appleTokenLock = Any()
+
+    internal data class CleanQuery(
+        val title: String,
+        val artist: String,
+        val album: String,
+        val durationSec: Int
+    )
+
+    suspend fun searchForSong(song: Song): List<LrcLibResponse> = withContext(Dispatchers.IO) {
+        val query = buildQuery(
+            rawTitle = song.title,
+            rawArtist = song.displayArtist,
+            rawAlbum = song.album,
+            durationMs = song.duration
+        ) ?: return@withContext emptyList()
+
+        fetchFromAllProviders(query)
+    }
+
+    suspend fun searchByQuery(title: String, artist: String?): List<LrcLibResponse> = withContext(Dispatchers.IO) {
+        val query = buildQuery(
+            rawTitle = title,
+            rawArtist = artist.orEmpty(),
+            rawAlbum = "",
+            durationMs = 0L
+        ) ?: return@withContext emptyList()
+
+        fetchFromAllProviders(query)
+    }
+
+    private suspend fun fetchFromAllProviders(query: CleanQuery): List<LrcLibResponse> = coroutineScope {
+        withTimeoutOrNull(PROVIDER_BATCH_TIMEOUT_MS) {
+            listOf(
+                async { safeFetch("Better Lyrics") { fetchBetterLyrics(query) } },
+                async { safeFetch("LyricsPlus") { fetchLyricsPlus(query) } },
+                async { safeFetch("Binimum") { fetchBinimum(query) } },
+                async { safeFetch("LRCMUX") { fetchLrcmux(query) } },
+                async { safeFetch("Paxsenix") { fetchPaxsenix(query) } }
+            ).awaitAll().filterNotNull()
+        }.orEmpty()
+    }
+
+    private inline fun safeFetch(provider: String, block: () -> LrcLibResponse?): LrcLibResponse? {
+        return try {
+            block()
+        } catch (e: Exception) {
+            Timber.tag(TAG).d("Provider $provider skipped: ${e.message}")
+            null
+        }
+    }
+
+    internal fun buildQuery(
+        rawTitle: String,
+        rawArtist: String,
+        rawAlbum: String,
+        durationMs: Long
+    ): CleanQuery? {
+        var artist = rawArtist.trim()
+        if (artist.equals("<unknown>", ignoreCase = true) || artist.equals("unknown artist", ignoreCase = true)) {
+            artist = ""
+        }
+        var title = rawTitle.trim()
+            .replace(AUDIO_EXT_REGEX, "")
+            .replace('_', ' ')
+            .trim()
+        if (artist.isEmpty()) {
+            val dash = title.indexOf(" - ")
+            if (dash > 0) {
+                artist = title.substring(0, dash).trim()
+                title = title.substring(dash + 3).trim()
+            }
+        }
+        val stripped = title.replace(DECORATION_REGEX, "").trim()
+        title = stripped.ifEmpty { title }
+        if (title.isBlank()) return null
+
+        val album = rawAlbum.trim()
+            .takeUnless { it.equals("<unknown>", ignoreCase = true) }
+            .orEmpty()
+        val durationSec = if (durationMs > 0L) (durationMs / 1000L).toInt() else 0
+        return CleanQuery(title = title, artist = artist, album = album, durationSec = durationSec)
+    }
+
+    // region Providers
+
+    private fun fetchBetterLyrics(query: CleanQuery): LrcLibResponse? {
+        if (query.artist.isBlank()) return null
+        val url = Uri.parse(BETTER_LYRICS_URL).buildUpon()
+            .appendQueryParameter("s", query.title)
+            .appendQueryParameter("a", query.artist)
+            .apply {
+                if (query.durationSec > 0) appendQueryParameter("d", query.durationSec.toString())
+                if (query.album.isNotBlank()) appendQueryParameter("al", query.album)
+            }
+            .build()
+            .toString()
+
+        val body = httpGetText(url, accept = "application/json") ?: return null
+        val ttml = JSONObject(body).optString("ttml").takeIf { it.isNotBlank() } ?: return null
+        val enhancedLrc = TtmlLyricsParser.parseToEnhancedLrc(ttml) ?: return null
+        return buildSyncedResponse(
+            provider = "Better Lyrics",
+            title = query.title,
+            artist = query.artist,
+            album = query.album,
+            durationSec = query.durationSec.toDouble(),
+            syncedLrc = enhancedLrc
+        )
+    }
+
+    private fun fetchBinimum(query: CleanQuery): LrcLibResponse? {
+        if (query.artist.isBlank()) return null
+        val url = Uri.parse(BINIMUM_URL).buildUpon()
+            .appendQueryParameter("track", query.title)
+            .appendQueryParameter("artist", query.artist)
+            .apply {
+                if (query.album.isNotBlank()) appendQueryParameter("album", query.album)
+                if (query.durationSec > 0) appendQueryParameter("duration", query.durationSec.toString())
+            }
+            .build()
+            .toString()
+
+        val body = httpGetText(url, accept = "application/json") ?: return null
+        val results = JSONObject(body).optJSONArray("results") ?: return null
+
+        var wordUrl: String? = null
+        var lineUrl: String? = null
+        var matchedDuration = query.durationSec.toDouble()
+        var matchedTitle = query.title
+        var matchedArtist = query.artist
+
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val lyricsUrl = item.optString("lyricsUrl").takeIf { it.startsWith("https://") } ?: continue
+            val trackName = item.optString("track_name")
+            val artistName = item.optString("artist_name")
+            val duration = item.optInt("duration", 0)
+            if (!isSameTrack(query, trackName, artistName, duration)) continue
+
+            val timing = item.optString("timing_type")
+            if (wordUrl == null && timing.equals("word", ignoreCase = true)) {
+                wordUrl = lyricsUrl
+                matchedTitle = trackName.ifBlank { query.title }
+                matchedArtist = artistName.ifBlank { query.artist }
+                if (duration > 0) matchedDuration = duration.toDouble()
+            } else if (lineUrl == null && timing.equals("line", ignoreCase = true)) {
+                lineUrl = lyricsUrl
+                if (wordUrl == null) {
+                    matchedTitle = trackName.ifBlank { query.title }
+                    matchedArtist = artistName.ifBlank { query.artist }
+                    if (duration > 0) matchedDuration = duration.toDouble()
+                }
+            }
+        }
+
+        val targetUrl = wordUrl ?: lineUrl ?: return null
+        val ttml = httpGetText(targetUrl, accept = "application/ttml+xml") ?: return null
+        val enhancedLrc = TtmlLyricsParser.parseToEnhancedLrc(ttml) ?: return null
+        return buildSyncedResponse(
+            provider = "Binimum",
+            title = matchedTitle,
+            artist = matchedArtist,
+            album = query.album,
+            durationSec = matchedDuration,
+            syncedLrc = enhancedLrc
+        )
+    }
+
+    internal fun parseLyricsPlusPayload(
+        body: String,
+        fallbackTitle: String,
+        fallbackArtist: String,
+        fallbackAlbum: String,
+        durationSec: Double
+    ): LrcLibResponse? {
+        val obj = JSONObject(body)
+        val rows = obj.optJSONArray("lyrics") ?: return null
+        val type = obj.optString("type")
+        val isWord = type.equals("Word", ignoreCase = true)
+        if (!isWord && !type.equals("Line", ignoreCase = true)) return null
+
+        val lrcLines = mutableListOf<String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val lineTimeMs = row.optLong("time", -1L).coerceAtLeast(0L).toInt()
+            val timestamp = "[${formatLrcTimestamp(lineTimeMs)}]"
+
+            if (isWord) {
+                val syllables = row.optJSONArray("syllabus")
+                val mainBuilder = StringBuilder()
+                val bgBuilder = StringBuilder()
+                var mainWordCount = 0
+
+                if (syllables != null) {
+                    for (j in 0 until syllables.length()) {
+                        val syl = syllables.optJSONObject(j) ?: continue
+                        val text = syl.optString("text")
+                        if (text.isEmpty()) continue
+                        val startMs = syl.optLong("time", lineTimeMs.toLong()).coerceAtLeast(0L).toInt()
+                        val duration = syl.optLong("duration", 0L).coerceAtLeast(0L).toInt()
+                        val endMs = if (duration > 0) startMs + duration else startMs
+                        val isBg = syl.optBoolean("isBackground", false)
+
+                        val nextStartMs = findNextStartMs(syllables, j + 1, isBg)
+                        val endTag = if (endMs > startMs && (nextStartMs == null || nextStartMs > endMs)) {
+                            "<${formatLrcTimestamp(endMs)}>"
+                        } else {
+                            ""
+                        }
+                        val tagged = "<${formatLrcTimestamp(startMs)}>$text$endTag"
+                        if (isBg) {
+                            bgBuilder.append(tagged)
+                        } else {
+                            mainBuilder.append(tagged)
+                            mainWordCount++
+                        }
+                    }
+                }
+
+                val mainText = mainBuilder.toString().trim()
+                val bgText = bgBuilder.toString().trim()
+                if (mainText.isNotEmpty() || bgText.isNotEmpty()) {
+                    lrcLines.add(timestamp + mainText)
+                    if (bgText.isNotEmpty()) {
+                        lrcLines.add("[bg:$bgText]")
+                    }
+                } else {
+                    val plainRow = row.optString("text").trim()
+                    if (plainRow.isNotEmpty()) lrcLines.add(timestamp + plainRow)
+                }
+            } else {
+                val lineText = row.optString("text").trim()
+                if (lineText.isNotEmpty()) {
+                    lrcLines.add(timestamp + lineText)
+                }
+            }
+        }
+
+        val lrc = lrcLines.joinToString("\n").takeIf { it.isNotBlank() } ?: return null
+        return buildSyncedResponse(
+            provider = "LyricsPlus",
+            title = fallbackTitle,
+            artist = fallbackArtist,
+            album = fallbackAlbum,
+            durationSec = durationSec,
+            syncedLrc = lrc
+        )
+    }
+
+    private fun findNextStartMs(syllables: JSONArray, fromIndex: Int, matchBackground: Boolean): Int? {
+        for (k in fromIndex until syllables.length()) {
+            val item = syllables.optJSONObject(k) ?: continue
+            if (item.optBoolean("isBackground", false) != matchBackground) continue
+            if (item.optString("text").isEmpty()) continue
+            return item.optLong("time", -1L).takeIf { it >= 0L }?.toInt()
+        }
+        return null
+    }
+
+    private fun fetchLyricsPlus(query: CleanQuery): LrcLibResponse? {
+        if (query.artist.isBlank()) return null
+        val url = Uri.parse(LYRICS_PLUS_URL).buildUpon()
+            .appendQueryParameter("title", query.title)
+            .appendQueryParameter("artist", query.artist)
+            .apply {
+                if (query.durationSec > 0) appendQueryParameter("duration", query.durationSec.toString())
+                if (query.album.isNotBlank()) appendQueryParameter("album", query.album)
+            }
+            .build()
+            .toString()
+
+        val body = httpGetText(url, accept = "application/json") ?: return null
+        return parseLyricsPlusPayload(
+            body = body,
+            fallbackTitle = query.title,
+            fallbackArtist = query.artist,
+            fallbackAlbum = query.album,
+            durationSec = query.durationSec.toDouble()
+        )
+    }
+
+    internal fun parseLrcmuxPayload(
+        body: String,
+        fallbackTitle: String,
+        fallbackArtist: String,
+        fallbackAlbum: String,
+        fallbackDurationSec: Int
+    ): LrcLibResponse? {
+        val obj = JSONObject(body)
+        val track = obj.optJSONObject("track")
+        val meta = obj.optJSONObject("meta")
+
+        val trackDuration = track?.optInt("duration", 0) ?: 0
+        if (fallbackDurationSec > 0 && trackDuration > 0 && abs(trackDuration - fallbackDurationSec) > MAX_DURATION_DIFF_SEC) {
+            return null
+        }
+
+        if (meta?.optBoolean("instrumental", false) == true) {
+            return null
+        }
+
+        val lines = obj.optJSONArray("lines") ?: return null
+        if (lines.length() == 0) return null
+
+        val sourceName = meta?.optJSONObject("source")?.optString("name")?.takeIf { it.isNotBlank() }
+        val provider = if (sourceName != null) "LRCMUX · $sourceName" else "LRCMUX"
+        val resolvedTitle = track?.optString("title")?.takeIf { it.isNotBlank() } ?: fallbackTitle
+        val resolvedArtist = track?.optString("artist")?.takeIf { it.isNotBlank() } ?: fallbackArtist
+        val resolvedDuration = if (trackDuration > 0) trackDuration.toDouble() else fallbackDurationSec.toDouble()
+
+        val isSynced = meta == null || !meta.optString("level").equals("none", ignoreCase = true)
+        if (!isSynced) {
+            val plain = buildString {
+                for (i in 0 until lines.length()) {
+                    val line = lines.optJSONObject(i) ?: continue
+                    val text = line.optString("text", "").trim()
+                    if (text.isNotEmpty()) {
+                        if (isNotEmpty()) append('\n')
+                        append(text)
+                    }
+                }
+            }.takeIf { it.isNotBlank() } ?: return null
+
+            return buildPlainResponse(
+                provider = provider,
+                title = resolvedTitle,
+                artist = resolvedArtist,
+                album = fallbackAlbum,
+                durationSec = resolvedDuration,
+                plainText = plain
+            )
+        }
+
+        val syncedLines = mutableListOf<String>()
+        for (i in 0 until lines.length()) {
+            val line = lines.optJSONObject(i) ?: continue
+            val startMs = line.optLong("start", 0L).coerceAtLeast(0L).toInt()
+            val timestamp = "[${formatLrcTimestamp(startMs)}]"
+            val words = line.optJSONArray("words")
+            if (words == null || words.length() == 0) {
+                val text = line.optString("text", "").trim()
+                syncedLines.add(timestamp + text)
+            } else {
+                val wordBuilder = StringBuilder()
+                for (j in 0 until words.length()) {
+                    val word = words.optJSONObject(j) ?: continue
+                    val wordText = word.optString("text", "")
+                    if (wordText.isEmpty()) continue
+                    val wStart = word.optLong("start", startMs.toLong()).coerceAtLeast(0L).toInt()
+                    val wEnd = word.optLong("end", 0L).coerceAtLeast(0L).toInt()
+                    val nextWStart = words.optJSONObject(j + 1)?.optLong("start", -1L)?.takeIf { it >= 0L }?.toInt()
+
+                    if (j > 0 && !wordText.first().isWhitespace() && wordBuilder.lastOrNull()?.isWhitespace() != true) {
+                        wordBuilder.append(' ')
+                    }
+                    wordBuilder.append('<').append(formatLrcTimestamp(wStart)).append('>').append(wordText.trim())
+                    if (wEnd > wStart && (nextWStart == null || nextWStart > wEnd)) {
+                        wordBuilder.append('<').append(formatLrcTimestamp(wEnd)).append('>')
+                    }
+                }
+                val content = wordBuilder.toString().ifEmpty { line.optString("text", "").trim() }
+                syncedLines.add(timestamp + content)
+            }
+        }
+
+        val lrc = syncedLines.joinToString("\n").takeIf { it.isNotBlank() } ?: return null
+        return buildSyncedResponse(
+            provider = provider,
+            title = resolvedTitle,
+            artist = resolvedArtist,
+            album = fallbackAlbum,
+            durationSec = resolvedDuration,
+            syncedLrc = lrc
+        )
+    }
+
+    private fun fetchLrcmux(query: CleanQuery): LrcLibResponse? {
+        val url = Uri.parse(LRCMUX_URL).buildUpon()
+            .appendQueryParameter("title", query.title)
+            .appendQueryParameter("level", "word")
+            .appendQueryParameter("format", "json")
+            .apply {
+                if (query.artist.isNotBlank()) appendQueryParameter("artist", query.artist)
+                if (query.album.isNotBlank()) appendQueryParameter("album", query.album)
+                if (query.durationSec > 0) appendQueryParameter("duration", query.durationSec.toString())
+            }
+            .build()
+            .toString()
+
+        val body = httpGetText(url, accept = "application/json") ?: return null
+        return parseLrcmuxPayload(
+            body = body,
+            fallbackTitle = query.title,
+            fallbackArtist = query.artist,
+            fallbackAlbum = query.album,
+            fallbackDurationSec = query.durationSec
+        )
+    }
+
+    private fun fetchPaxsenix(query: CleanQuery): LrcLibResponse? {
+        if (query.artist.isBlank()) return null
+        val searchTerm = "${query.title.replace(PARENTHESES_REGEX, "")} ${query.artist}".trim()
+        val songs = searchAppleCatalog(searchTerm) ?: return null
+
+        var best: LrcLibResponse? = null
+        var tried = 0
+        for (i in 0 until songs.length()) {
+            if (tried >= MAX_APPLE_CANDIDATES) break
+            val song = songs.optJSONObject(i) ?: continue
+            val attrs = song.optJSONObject("attributes") ?: continue
+            val trackName = attrs.optString("name")
+            val artistName = attrs.optString("artistName")
+            val durationSec = (attrs.optLong("durationInMillis", 0L) / 1000L).toInt()
+            if (!isSameTrack(query, trackName, artistName, durationSec)) continue
+
+            tried++
+            val appleId = song.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val lyricsUrl = Uri.parse(PAXSENIX_URL).buildUpon()
+                .appendQueryParameter("id", appleId)
+                .build()
+                .toString()
+            val body = httpGetText(lyricsUrl, accept = "application/json") ?: continue
+            val parsed = parsePaxsenixPayload(
+                body = body,
+                title = trackName.ifBlank { query.title },
+                artist = artistName.ifBlank { query.artist },
+                album = attrs.optString("albumName").ifBlank { query.album },
+                durationSec = if (durationSec > 0) durationSec.toDouble() else query.durationSec.toDouble()
+            ) ?: continue
+
+            if (best == null || (parsed.hasWordSyncedContent && !best.hasWordSyncedContent) ||
+                (parsed.hasSyncedContent && !best.hasSyncedContent)
+            ) {
+                best = parsed
+            }
+            if (best.hasWordSyncedContent) break
+        }
+        return best
+    }
+
+    internal fun parsePaxsenixPayload(
+        body: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationSec: Double
+    ): LrcLibResponse? {
+        val obj = JSONObject(body)
+        val provider = "Apple Music · Paxsenix"
+
+        val ttml = obj.optString("ttmlContent").takeIf { it.isNotBlank() }
+        if (ttml != null) {
+            TtmlLyricsParser.parseToEnhancedLrc(ttml)?.let { enhancedLrc ->
+                return buildSyncedResponse(provider, title, artist, album, durationSec, enhancedLrc)
+            }
+        }
+
+        val elrc = obj.optString("elrc").takeIf { it.isNotBlank() }
+        if (elrc != null) {
+            return buildSyncedResponse(provider, title, artist, album, durationSec, elrc)
+        }
+
+        val content = obj.optJSONArray("content")
+        if (obj.optString("type").equals("Syllable", ignoreCase = true) && content != null) {
+            val lrcLines = mutableListOf<String>()
+            for (i in 0 until content.length()) {
+                val line = content.optJSONObject(i) ?: continue
+                if (line.optBoolean("background", false)) continue
+                val parts = line.optJSONArray("text") ?: continue
+                val lineTimeMs = line.optLong("timestamp", 0L).coerceAtLeast(0L).toInt()
+                val lineBuilder = StringBuilder()
+
+                for (j in 0 until parts.length()) {
+                    val part = parts.optJSONObject(j) ?: continue
+                    val wordText = part.optString("text")
+                    if (wordText.isEmpty()) continue
+                    val startMs = part.optLong("timestamp", lineTimeMs.toLong()).coerceAtLeast(0L).toInt()
+                    val endMs = part.optLong("endtime", 0L).coerceAtLeast(0L).toInt()
+                    val nextPart = parts.optJSONObject(j + 1)
+                    val nextStartMs = nextPart?.optLong("timestamp", -1L)?.takeIf { it >= 0L }?.toInt()
+
+                    lineBuilder.append('<').append(formatLrcTimestamp(startMs)).append('>').append(wordText)
+                    if (endMs > startMs && (nextStartMs == null || nextStartMs > endMs)) {
+                        lineBuilder.append('<').append(formatLrcTimestamp(endMs)).append('>')
+                    }
+                    if (!part.optBoolean("part", false) && j < parts.length() - 1 && !wordText.endsWith(' ')) {
+                        lineBuilder.append(' ')
+                    }
+                }
+                val bodyText = lineBuilder.toString().trim()
+                if (bodyText.isNotEmpty()) {
+                    lrcLines.add("[${formatLrcTimestamp(lineTimeMs)}]$bodyText")
+                }
+            }
+            if (lrcLines.isNotEmpty()) {
+                return buildSyncedResponse(provider, title, artist, album, durationSec, lrcLines.joinToString("\n"))
+            }
+        }
+
+        val plain = obj.optString("plain").takeIf { it.isNotBlank() }
+        if (plain != null) {
+            return buildPlainResponse(provider, title, artist, album, durationSec, plain)
+        }
+        return null
+    }
+
+    // endregion
+
+    // region Apple Music Token & HTTP helpers
+
+    private fun searchAppleCatalog(term: String): JSONArray? {
+        val url = Uri.parse(APPLE_SEARCH_URL).buildUpon()
+            .appendQueryParameter("term", term)
+            .appendQueryParameter("types", "songs")
+            .appendQueryParameter("limit", "10")
+            .appendQueryParameter("l", "en-US")
+            .appendQueryParameter("platform", "web")
+            .build()
+            .toString()
+
+        val token = getAppleToken(forceRefresh = false) ?: return null
+        val headers = arrayOf(
+            "Authorization" to "Bearer $token",
+            "Origin" to "https://music.apple.com",
+            "Referer" to "https://music.apple.com/"
+        )
+
+        var body = httpGetTextOrNullOnUnauthorized(url, accept = "application/json", userAgent = BROWSER_USER_AGENT, extraHeaders = headers)
+        if (body == null) {
+            val refreshed = getAppleToken(forceRefresh = true) ?: return null
+            val retryHeaders = arrayOf(
+                "Authorization" to "Bearer $refreshed",
+                "Origin" to "https://music.apple.com",
+                "Referer" to "https://music.apple.com/"
+            )
+            body = httpGetText(url, accept = "application/json", userAgent = BROWSER_USER_AGENT, extraHeaders = retryHeaders)
+        }
+        if (body == null) return null
+        return JSONObject(body)
+            .optJSONObject("results")
+            ?.optJSONObject("songs")
+            ?.optJSONArray("data")
+    }
+
+    private fun getAppleToken(forceRefresh: Boolean): String? {
+        val existing = cachedAppleToken
+        if (!forceRefresh && existing != null) return existing
+
+        synchronized(appleTokenLock) {
+            if (forceRefresh && existing != null && existing != cachedAppleToken) {
+                return cachedAppleToken
+            }
+            val tokenFile = File(context.cacheDir, "lyrics_apple_token")
+            if (!forceRefresh) {
+                cachedAppleToken?.let { return it }
+                if (tokenFile.exists()) {
+                    val saved = runCatching { tokenFile.readText().trim() }.getOrNull()
+                    if (!saved.isNullOrEmpty()) {
+                        cachedAppleToken = saved
+                        return saved
+                    }
+                }
+            }
+
+            val html = httpGetText(APPLE_WEB_URL, accept = "text/html", userAgent = BROWSER_USER_AGENT) ?: return null
+            val scriptPath = APPLE_SCRIPT_REGEX.find(html)?.value ?: return null
+            val jsCode = httpGetText(
+                APPLE_WEB_URL + scriptPath,
+                accept = "*/*",
+                userAgent = BROWSER_USER_AGENT,
+                maxBytes = MAX_SCRIPT_BYTES
+            ) ?: return null
+            val jwt = JWT_REGEX.find(jsCode)?.value ?: return null
+            cachedAppleToken = jwt
+            runCatching { tokenFile.writeText(jwt) }
+            return jwt
+        }
+    }
+
+    private fun httpGetTextOrNullOnUnauthorized(
+        url: String,
+        accept: String,
+        userAgent: String,
+        extraHeaders: Array<Pair<String, String>>
+    ): String? {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .header("Accept", accept)
+        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+        client.newCall(builder.build()).execute().use { response ->
+            if (response.code == 401 || response.code == 404) return null
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
+            return readBoundedBody(response.body, MAX_BODY_BYTES)
+        }
+    }
+
+    private fun httpGetText(
+        url: String,
+        accept: String,
+        userAgent: String = APP_USER_AGENT,
+        extraHeaders: Array<Pair<String, String>> = emptyArray(),
+        maxBytes: Int = MAX_BODY_BYTES
+    ): String? {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .header("Accept", accept)
+        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+        client.newCall(builder.build()).execute().use { response ->
+            if (response.code == 404) return null
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
+            return readBoundedBody(response.body, maxBytes)
+        }
+    }
+
+    private fun readBoundedBody(body: okhttp3.ResponseBody, maxBytes: Int): String? {
+        val contentLength = body.contentLength()
+        if (contentLength > maxBytes) {
+            throw IOException("Lyrics response exceeds limit ($contentLength bytes)")
+        }
+        val bytes = body.byteStream().use { input ->
+            val buffer = ByteArray(8192)
+            val out = java.io.ByteArrayOutputStream()
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                if (out.size() + read > maxBytes) {
+                    throw IOException("Lyrics response exceeds limit ($maxBytes bytes)")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+        return bytes.toString(Charsets.UTF_8).takeIf { it.isNotBlank() }
+    }
+
+    // endregion
+
+    // region Formatting & Track Matching
+
+    private fun buildSyncedResponse(
+        provider: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationSec: Double,
+        syncedLrc: String
+    ): LrcLibResponse {
+        val id = -(((provider + title + artist + syncedLrc.length).hashCode() and 0x7FFFFFFF).coerceAtLeast(1))
+        val displayAlbum = if (album.isNotBlank()) "$album · $provider" else provider
+        return LrcLibResponse(
+            id = id,
+            name = title,
+            artistName = artist,
+            albumName = displayAlbum,
+            duration = durationSec,
+            plainLyrics = null,
+            syncedLyrics = syncedLrc,
+            providerName = provider
+        )
+    }
+
+    private fun buildPlainResponse(
+        provider: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationSec: Double,
+        plainText: String
+    ): LrcLibResponse {
+        val id = -(((provider + title + artist + plainText.length).hashCode() and 0x7FFFFFFF).coerceAtLeast(1))
+        val displayAlbum = if (album.isNotBlank()) "$album · $provider" else provider
+        return LrcLibResponse(
+            id = id,
+            name = title,
+            artistName = artist,
+            albumName = displayAlbum,
+            duration = durationSec,
+            plainLyrics = plainText,
+            syncedLyrics = null,
+            providerName = provider
+        )
+    }
+
+    private fun isSameTrack(query: CleanQuery, title: String, artist: String, durationSec: Int): Boolean {
+        if (title.isBlank() || artist.isBlank() || query.artist.isBlank()) return false
+        if (query.durationSec > 0 && durationSec > 0 && abs(query.durationSec - durationSec) > MAX_DURATION_DIFF_SEC) {
+            return false
+        }
+        val wantedTitle = normalizeWordKey(query.title.replace(PARENTHESES_REGEX, ""))
+        val actualTitle = normalizeWordKey(title.replace(PARENTHESES_REGEX, ""))
+        if (wantedTitle.isEmpty() || actualTitle.isEmpty()) return false
+        if (!wantedTitle.contains(actualTitle) && !actualTitle.contains(wantedTitle)) return false
+
+        val wantedArtist = normalizeWordKey(query.artist)
+        val actualArtist = normalizeWordKey(artist)
+        return wantedArtist.isNotEmpty() && actualArtist.isNotEmpty() &&
+            (wantedArtist.contains(actualArtist) || actualArtist.contains(wantedArtist))
+    }
+
+    private fun normalizeWordKey(value: String): String {
+        val nfd = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+            .replace(Regex("""\p{Mn}+"""), "")
+        return nfd.replace(Regex("""[^\p{L}\p{N}]+"""), "")
+    }
+
+    private fun formatLrcTimestamp(timeMs: Int): String {
+        val safe = timeMs.coerceAtLeast(0)
+        val totalSeconds = safe / 1000
+        val hundredths = (safe % 1000) / 10
+        return String.format(Locale.US, "%02d:%02d.%02d", totalSeconds / 60, totalSeconds % 60, hundredths)
+    }
+
+    // endregion
+}

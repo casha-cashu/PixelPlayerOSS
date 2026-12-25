@@ -25,6 +25,9 @@
 -dontwarn com.softsynth.**
 
 -keepclassmembers class com.lostf1sh.pixelplayeross.data.model.** { *; }
+-keepclassmembers class com.lostf1sh.pixelplayeross.data.network.lyrics.** { *; }
+-keepclassmembers class com.lostf1sh.pixelplayeross.data.repository.LyricsData { *; }
+-keepclassmembers class com.lostf1sh.pixelplayeross.data.repository.GeminiDiskCachePayload { *; }
 
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken

@@ -214,7 +214,10 @@ class LyricsStateHolder @Inject constructor(
                     val (rawLyrics, messageResId) = result
                     val parsed = LyricsUtils.parseLyrics(rawLyrics)
                     if (hasValidLyrics(parsed)) {
-                        val lyrics = parsed.copy(areFromRemote = false)
+                        val baseLyrics = parsed.copy(areFromRemote = false)
+                        val lyrics = withContext(Dispatchers.IO) {
+                            musicRepository.enrichLyricsWithGemini(song, baseLyrics)
+                        }
                         _searchUiState.value = LyricsSearchUiState.Success(lyrics)
 
                         val songId = song.id.toLongOrNull()
@@ -240,10 +243,13 @@ class LyricsStateHolder @Inject constructor(
             } else {
                 musicRepository.getLyricsFromRemote(song)
                     .onSuccess { (lyrics, rawLyrics) ->
-                        _searchUiState.value = LyricsSearchUiState.Success(lyrics)
+                        val enriched = withContext(Dispatchers.IO) {
+                            musicRepository.enrichLyricsWithGemini(song, lyrics)
+                        }
+                        _searchUiState.value = LyricsSearchUiState.Success(enriched)
                         val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(song, rawLyrics)
                         val updatedSong = song.withPersistedLyrics(rawLyrics, refreshedAlbumArtUri)
-                        _songUpdates.emit(updatedSong to lyrics)
+                        _songUpdates.emit(updatedSong to enriched)
                     }
                     .onFailure { error ->
                         if (error is NoLyricsFoundException) {
@@ -283,7 +289,10 @@ class LyricsStateHolder @Inject constructor(
      */
     fun acceptLyricsSearchResult(result: LyricsSearchResult, currentSong: Song) {
         scope?.launch {
-            _searchUiState.value = LyricsSearchUiState.Success(result.lyrics)
+            val enriched = withContext(Dispatchers.IO) {
+                musicRepository.enrichLyricsWithGemini(currentSong, result.lyrics)
+            }
+            _searchUiState.value = LyricsSearchUiState.Success(enriched)
 
             currentSong.id.toLongOrNull()?.let { songId ->
                 musicRepository.updateLyrics(songId, result.rawLyrics)
@@ -292,7 +301,7 @@ class LyricsStateHolder @Inject constructor(
             val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(currentSong, result.rawLyrics)
             val updatedSong = currentSong.withPersistedLyrics(result.rawLyrics, refreshedAlbumArtUri)
 
-            _songUpdates.emit(updatedSong to result.lyrics)
+            _songUpdates.emit(updatedSong to enriched)
         }
     }
 

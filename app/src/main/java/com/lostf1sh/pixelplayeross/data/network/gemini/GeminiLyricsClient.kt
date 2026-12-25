@@ -22,21 +22,42 @@ class GeminiLyricsClient @Inject constructor(
 ) {
     companion object {
         private const val TAG = "GeminiLyricsClient"
-        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_MODEL = "gemini-helium"
         val PRESET_MODELS = listOf(
+            "gemini-helium",
             "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
             "gemini-flash-lite-latest",
             "gemini-flash-latest",
-            "gemini-2.5-flash",
-            "gemini-2.5-pro"
+            "gemini-4-argon",
+            "gemini-4-neon"
+        )
+        val LEGACY_MODEL_ALIASES = mapOf(
+            "gemini-3.5-flash" to "gemini-3.8-flash",
+            "gemini-3.7-flash" to "gemini-3.8-flash",
+            "gemini-3-flash-preview" to "gemini-3.8-flash",
+            "gemini-2.5-flash" to "gemini-helium",
+            "gemini-2.5-pro" to "gemini-3.8-flash",
+            "gemini-2.0-flash" to "gemini-3.6-flash",
+            "gemini-2.0-flash-lite" to "gemini-3.5-flash-lite"
         )
         private val CANDIDATE_MODELS = listOf(
+            "gemini-helium",
             "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-2.5-flash"
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-flash-lite-latest",
+            "gemini-flash-latest"
         )
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun normalizeModelName(model: String?): String {
+            val trimmed = model?.trim().orEmpty()
+            if (trimmed.isEmpty()) return DEFAULT_MODEL
+            return LEGACY_MODEL_ALIASES[trimmed.lowercase(java.util.Locale.ROOT)] ?: trimmed
+        }
     }
 
     private val client: OkHttpClient by lazy {
@@ -74,13 +95,13 @@ class GeminiLyricsClient @Inject constructor(
         val requestPayload = buildRequestJson(prompt)
 
         var lastError: Throwable? = null
+        val normalizedPref = preferredModel?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeModelName)
         val modelsToTry = buildList {
-            val pref = preferredModel?.trim()
-            if (!pref.isNullOrEmpty()) {
-                add(pref)
+            if (normalizedPref != null) {
+                add(normalizedPref)
             }
             CANDIDATE_MODELS.forEach { model ->
-                if (model != pref) add(model)
+                if (model != normalizedPref) add(model)
             }
         }
 
@@ -100,8 +121,15 @@ class GeminiLyricsClient @Inject constructor(
                         val fullErrMsg = "HTTP $code: $parsedMessage"
                         Timber.tag(TAG).e("Gemini API ($model) failed: %s | raw: %s", fullErrMsg, errorBody)
 
-                        // If 404 (model not supported/found on endpoint), try next candidate model
-                        if (code == 404) {
+                        val isInvalidApiKey = code == 401 ||
+                            errorBody.contains("API_KEY_INVALID", ignoreCase = true) ||
+                            parsedMessage.contains("API key not valid", ignoreCase = true)
+                        if (isInvalidApiKey) {
+                            return@withContext Result.failure(IOException(fullErrMsg))
+                        }
+
+                        // Model deprecated, unavailable for tier, rate limited, or transient error -> try next candidate
+                        if (code == 400 || code == 403 || code == 404 || code == 429 || code in 500..599) {
                             lastError = IOException(fullErrMsg)
                             return@use
                         } else {

@@ -814,7 +814,8 @@ constructor(
     }
 
     val geminiModelFlow: Flow<String> = dataStore.data.map { preferences ->
-        preferences[PreferencesKeys.GEMINI_MODEL]?.ifBlank { null } ?: com.lostf1sh.pixelplayeross.data.network.gemini.GeminiLyricsClient.DEFAULT_MODEL
+        val raw = preferences[PreferencesKeys.GEMINI_MODEL]
+        com.lostf1sh.pixelplayeross.data.network.gemini.GeminiLyricsClient.normalizeModelName(raw)
     }
 
     suspend fun setGeminiModel(model: String) {

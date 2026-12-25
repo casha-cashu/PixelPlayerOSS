@@ -1036,23 +1036,17 @@ class PlayerViewModel @Inject constructor(
 
                     val hydratedSong = currentSong.withRepositoryHydration(repositorySong)
                     val persistedLyrics = parsePersistedLyrics(hydratedSong.lyrics)
-                    val shouldApplyPersistedLyrics = currentState.lyrics == null && persistedLyrics != null
                     val shouldRefreshSong = hydratedSong != currentSong
+                    val needsPersistedLyricsLoad = currentState.lyrics == null && persistedLyrics != null
                     val shouldReloadLyrics =
-                        !shouldApplyPersistedLyrics &&
-                            currentState.lyrics == null &&
-                            hydratedSong.improvesLyricsLookupComparedTo(currentSong)
+                        currentState.lyrics == null &&
+                            (
+                                hydratedSong.improvesLyricsLookupComparedTo(currentSong) ||
+                                    (needsPersistedLyricsLoad && !currentState.isLoadingLyrics)
+                                )
 
-                    if (shouldApplyPersistedLyrics || shouldReloadLyrics) {
-                        lyricsStateHolder.cancelLoading()
-                    }
-
-                    if (shouldRefreshSong || shouldApplyPersistedLyrics) {
-                        updateSongInStates(
-                            updatedSong = hydratedSong,
-                            newLyrics = if (shouldApplyPersistedLyrics) persistedLyrics else null,
-                            isLoadingLyrics = if (shouldApplyPersistedLyrics) false else null
-                        )
+                    if (shouldRefreshSong) {
+                        updateSongInStates(updatedSong = hydratedSong)
 
                         if (_selectedSongForInfo.value?.id == hydratedSong.id) {
                             _selectedSongForInfo.value = hydratedSong

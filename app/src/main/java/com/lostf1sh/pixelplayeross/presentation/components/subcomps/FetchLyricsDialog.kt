@@ -391,13 +391,18 @@ private fun ResultItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (hasSyncedLyrics) {
+                        val badgeLabel = if (result.record.hasWordSyncedContent) {
+                            "Word Synced"
+                        } else {
+                            stringResource(R.string.lyrics_synced_badge)
+                        }
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ) {
                             Text(
-                                text = stringResource(R.string.lyrics_synced_badge),
+                                text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

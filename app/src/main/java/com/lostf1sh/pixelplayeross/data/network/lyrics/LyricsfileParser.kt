@@ -40,10 +40,17 @@ internal object LyricsfileParser {
     private fun parseLine(rawLine: Any?): String? {
         val line = rawLine as? Map<*, *> ?: return null
         val text = line["text"]?.toString()?.sanitizeLineText().orEmpty()
+        val lineEndMs = line["end_ms"].asMilliseconds()
         val rawWords = (line["words"] as? List<*>)
             ?.take(MAX_WORDS_PER_LINE)
             .orEmpty()
-        val words = rawWords.mapNotNull(::parseWord)
+        val words = rawWords.mapNotNull(::parseWord).let { parsed ->
+            if (parsed.isNotEmpty() && parsed.last().endMs == null && lineEndMs != null) {
+                parsed.dropLast(1) + parsed.last().copy(endMs = lineEndMs)
+            } else {
+                parsed
+            }
+        }
         val startMs = line["start_ms"].asMilliseconds()
             ?: words.firstOrNull()?.startMs
             ?: return null
@@ -66,7 +73,7 @@ internal object LyricsfileParser {
             val aligned = StringBuilder()
             var cursor = 0
             var allWordsAligned = true
-            for (word in words) {
+            for ((index, word) in words.withIndex()) {
                 val token = word.text.sanitizeLineText().trim()
                 if (token.isEmpty()) continue
                 val position = text.indexOf(token, startIndex = cursor)
@@ -74,9 +81,14 @@ internal object LyricsfileParser {
                     allWordsAligned = false
                     break
                 }
+                val nextStartMs = words.drop(index + 1).firstOrNull { it.text.trim().isNotEmpty() }?.startMs
+                val endTag = word.endMs
+                    ?.takeIf { endMs -> endMs > word.startMs && (nextStartMs == null || nextStartMs > endMs) }
+                    ?.let { "<${formatTimestamp(it)}>" }
+                    .orEmpty()
                 aligned.append(text, cursor, position)
                 aligned.append('<').append(formatTimestamp(word.startMs)).append('>')
-                aligned.append(token)
+                aligned.append(token).append(endTag)
                 cursor = position + token.length
             }
             if (allWordsAligned && aligned.isNotEmpty()) {
@@ -85,16 +97,22 @@ internal object LyricsfileParser {
             }
         }
 
-        return words.joinToString(separator = "") { word ->
-            "<${formatTimestamp(word.startMs)}>${word.text.sanitizeLineText()}"
-        }
+        return words.mapIndexed { index, word ->
+            val nextStartMs = words.getOrNull(index + 1)?.startMs
+            val endTag = word.endMs
+                ?.takeIf { endMs -> endMs > word.startMs && (nextStartMs == null || nextStartMs > endMs) }
+                ?.let { "<${formatTimestamp(it)}>" }
+                .orEmpty()
+            "<${formatTimestamp(word.startMs)}>${word.text.sanitizeLineText()}$endTag"
+        }.joinToString(separator = "")
     }
 
     private fun parseWord(rawWord: Any?): TimedWord? {
         val word = rawWord as? Map<*, *> ?: return null
         val text = word["text"]?.toString()?.takeIf { it.isNotEmpty() } ?: return null
         val startMs = word["start_ms"].asMilliseconds() ?: return null
-        return TimedWord(startMs = startMs, text = text)
+        val endMs = word["end_ms"].asMilliseconds()
+        return TimedWord(startMs = startMs, endMs = endMs, text = text)
     }
 
     private fun Any?.asMilliseconds(): Int? {
@@ -119,6 +137,7 @@ internal object LyricsfileParser {
 
     private data class TimedWord(
         val startMs: Int,
+        val endMs: Int?,
         val text: String,
     )
 }

@@ -41,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -310,13 +311,26 @@ private fun PickResultContent(
 
     Spacer(modifier = Modifier.height(24.dp))
 
+    var hasPicked by remember(results) { mutableStateOf(false) }
+
     LazyColumn(
         modifier = Modifier.heightIn(max = 350.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 8.dp)
     ) {
-        items(results, key = { it.record.id }) { result ->
-            ResultItemCard(result = result, onClick = { onPickResult(result) })
+        items(
+            results,
+            key = { "${it.record.providerName.orEmpty()}:${it.record.id}:${it.rawLyrics.hashCode()}" }
+        ) { result ->
+            ResultItemCard(
+                result = result,
+                onClick = {
+                    if (!hasPicked) {
+                        hasPicked = true
+                        onPickResult(result)
+                    }
+                }
+            )
         }
 
         item {

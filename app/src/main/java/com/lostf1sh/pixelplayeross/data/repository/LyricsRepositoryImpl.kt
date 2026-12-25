@@ -16,6 +16,9 @@ import com.lostf1sh.pixelplayeross.data.model.SyncedLine
 import com.lostf1sh.pixelplayeross.data.model.LyricsSourcePreference
 import com.lostf1sh.pixelplayeross.data.model.Song
 import com.lostf1sh.pixelplayeross.data.model.hasRealWordTimings
+import com.lostf1sh.pixelplayeross.data.model.matchesTargetLanguageScript
+import com.lostf1sh.pixelplayeross.data.model.requiresNonLatinTargetScript
+import com.lostf1sh.pixelplayeross.data.model.resolveTargetLanguageCode
 import com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient
 import com.lostf1sh.pixelplayeross.data.network.lyrics.LrcLibApiService
 import com.lostf1sh.pixelplayeross.data.network.lyrics.LrcLibResponse
@@ -158,7 +161,8 @@ class LyricsRepositoryImpl @Inject constructor(
     private val userPreferencesRepository: UserPreferencesRepository,
     private val geminiLyricsClient: GeminiLyricsClient? = null,
     private val geminiLyricsDao: GeminiLyricsDao? = null,
-    private val externalLyricsClient: ExternalLyricsProvidersClient? = null
+    private val externalLyricsClient: ExternalLyricsProvidersClient? = null,
+    private val musicDao: MusicDao? = null
 ) : LyricsRepository {
 
 
@@ -1147,7 +1151,9 @@ class LyricsRepositoryImpl @Inject constructor(
                                 remoteProvider = cachedProvider
                             )
                             val recoveredHasWords = recovered.synced?.hasRealWordTimings() == true
-                            if (recovered.isValid() && recoveredHasWords) {
+                            val sameLyricsText =
+                                recovered.synced?.map { it.line.trim() } == hydrated.synced?.map { it.line.trim() }
+                            if (recovered.isValid() && recoveredHasWords && sameLyricsText) {
                                 saveLocalLyricsJson(song, recovered)
                                 return recovered
                             }
@@ -1239,22 +1245,16 @@ class LyricsRepositoryImpl @Inject constructor(
             return null
         }
 
-        song.lyrics
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?.let { rawLyrics ->
-                storedCopy(rawLyrics)?.let { return@withContext it }
-            }
-
         song.id.toLongOrNull()
             ?.let { lyricsDao.getLyrics(it) }
             ?.takeIf { !it.content.isNullOrBlank() }
             ?.let { entity ->
                 val rawLyrics = entity.content.trim()
+                val jsonProvider = readLyricsJsonCache(song)?.providerName?.takeIf { it.isNotBlank() }
                 val storedProvider = if (entity.source == "remote") {
-                    readLyricsJsonCache(song)?.providerName?.takeIf { it.isNotBlank() } ?: "LRCLIB"
+                    jsonProvider ?: "LRCLIB"
                 } else {
-                    readLyricsJsonCache(song)?.providerName?.takeIf { it.isNotBlank() }
+                    jsonProvider
                 }
                 storedCopy(rawLyrics)?.let { (lyrics, raw) ->
                     val withProvider = if (storedProvider != null) {
@@ -1264,6 +1264,13 @@ class LyricsRepositoryImpl @Inject constructor(
                     }
                     return@withContext withProvider to raw
                 }
+            }
+
+        song.lyrics
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { rawLyrics ->
+                storedCopy(rawLyrics)?.let { return@withContext it }
             }
 
         readLyricsJsonCache(song)
@@ -1413,23 +1420,25 @@ class LyricsRepositoryImpl @Inject constructor(
                     val rawLyricsToSave = best.rawLyrics
 
                     try {
+                        val songIdLong = song.id.toLong()
                         lyricsDao.insert(
                              com.lostf1sh.pixelplayeross.data.database.LyricsEntity(
-                                 songId = song.id.toLong(),
+                                 songId = songIdLong,
                                  content = rawLyricsToSave,
                                  isSynced = !best.lyrics.synced.isNullOrEmpty(),
                                  source = "remote"
                              )
                         )
+                        runCatching { musicDao?.updateLyrics(songIdLong, rawLyricsToSave) }
                     } catch (e: NumberFormatException) {
                         Timber.tag(TAG).w("Skipping DB update for non-numeric ID: ${song.id}")
                     }
 
+                    saveLocalLyricsJson(song, best.lyrics)
                     val (enriched, cacheInMemory) = applyStoredAndAutoGemini(song, best.lyrics)
                     if (cacheInMemory) {
                         lyricsCache.put(cacheKey, enriched)
                     }
-                    saveLocalLyricsJson(song, enriched)
                     LogUtils.d(this@LyricsRepositoryImpl, "Fetched and cached remote lyrics for: ${song.title}")
 
                     return@withContext Result.success(Pair(enriched, rawLyricsToSave))
@@ -1461,23 +1470,25 @@ class LyricsRepositoryImpl @Inject constructor(
                 }
 
                 try {
+                    val songIdLong = song.id.toLong()
                     lyricsDao.insert(
                         com.lostf1sh.pixelplayeross.data.database.LyricsEntity(
-                            songId = song.id.toLong(),
+                            songId = songIdLong,
                             content = rawLyricsToSave,
                             isSynced = !parsedLyrics.synced.isNullOrEmpty(),
                             source = "remote"
                         )
                     )
+                    runCatching { musicDao?.updateLyrics(songIdLong, rawLyricsToSave) }
                 } catch (e: NumberFormatException) {
                     Timber.tag(TAG).w("Skipping DB update for non-numeric ID in fallback: ${song.id}")
                 }
 
+                saveLocalLyricsJson(song, parsedLyrics)
                 val (enriched, cacheInMemory) = applyStoredAndAutoGemini(song, parsedLyrics)
                 if (cacheInMemory) {
                     lyricsCache.put(cacheKey, enriched)
                 }
-                saveLocalLyricsJson(song, enriched)
                 LogUtils.d(this@LyricsRepositoryImpl, "Fetched and cached remote lyrics (exact match) for: ${song.title}")
 
                 Result.success(Pair(enriched, rawLyricsToSave))
@@ -1703,6 +1714,10 @@ class LyricsRepositoryImpl @Inject constructor(
                  source = "manual"
              )
         )
+        runCatching { musicDao?.updateLyrics(songId, lyricsContent) }
+            .onFailure { Timber.tag(TAG).w(it, "Error updating SongEntity lyrics for ID: $songId") }
+
+        clearDiskAndGeminiCachesForSong(songId)
 
         val cacheKey = generateCacheKey(songId.toString())
         lyricsCache.put(cacheKey, parsedLyrics)
@@ -1711,11 +1726,21 @@ class LyricsRepositoryImpl @Inject constructor(
 
     override suspend fun resetLyrics(songId: Long): Unit = withContext(Dispatchers.IO) {
         LogUtils.d(this, "Resetting lyrics for songId: $songId")
-        val songIdStr = songId.toString()
-        val cacheKey = generateCacheKey(songIdStr)
+        val cacheKey = generateCacheKey(songId.toString())
         lyricsCache.remove(cacheKey)
         try {
             lyricsDao.deleteLyrics(songId)
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "Error removing lyrics from DB for ID: $songId")
+        }
+        runCatching { musicDao?.resetLyrics(songId) }
+            .onFailure { Timber.tag(TAG).w(it, "Error resetting SongEntity lyrics for ID: $songId") }
+        clearDiskAndGeminiCachesForSong(songId)
+    }
+
+    private suspend fun clearDiskAndGeminiCachesForSong(songId: Long) {
+        val songIdStr = songId.toString()
+        try {
             val prefix = getGeminiSongPrefix(songIdStr)
             geminiLyricsDao?.deleteCacheByPrefix("$prefix%")
             val legacyHash = MessageDigest.getInstance("SHA-256")
@@ -1723,9 +1748,9 @@ class LyricsRepositoryImpl @Inject constructor(
                 .joinToString("") { "%02x".format(it) }
             geminiLyricsDao?.deleteCache("gemini_$legacyHash")
         } catch (e: Exception) {
-            Timber.tag(TAG).w(e, "Error removing lyrics from DB for ID: $songId")
+            Timber.tag(TAG).w(e, "Error removing Gemini cache for ID: $songId")
         }
-        
+
         try {
             val lyricsDir = lyricsCacheDir()
             if (lyricsDir != null) {
@@ -1751,6 +1776,8 @@ class LyricsRepositoryImpl @Inject constructor(
         LogUtils.d(this, "Resetting all lyrics")
         lyricsCache.evictAll()
         lyricsDao.deleteAll()
+        runCatching { musicDao?.resetAllLyrics() }
+            .onFailure { Timber.tag(TAG).w(it, "Error resetting all SongEntity lyrics") }
         try {
             geminiLyricsDao?.clearAll()
         } catch (e: Exception) {
@@ -1867,15 +1894,51 @@ class LyricsRepositoryImpl @Inject constructor(
         return@withContext updatedCount.get()
     }
 
-    private fun getDefaultTargetLanguage(): String {
+    private fun getDefaultTargetLocale(): Locale {
         return try {
             val locales = context.resources?.configuration?.locales
-            val locale = if (locales != null && !locales.isEmpty) locales.get(0) else null
-            locale?.displayLanguage?.takeIf { it.isNotBlank() }
-                ?: java.util.Locale.getDefault().displayLanguage.takeIf { it.isNotBlank() }
-                ?: "English"
+            val candidate = if (locales != null && !locales.isEmpty) locales.get(0) else null
+            candidate?.takeIf { !it.language.isNullOrBlank() || !it.displayLanguage.isNullOrBlank() }
+                ?: Locale.getDefault()
         } catch (_: Throwable) {
-            java.util.Locale.getDefault().displayLanguage.takeIf { it.isNotBlank() } ?: "English"
+            Locale.getDefault()
+        }
+    }
+
+    private fun getDefaultTargetLanguage(): String {
+        val locale = getDefaultTargetLocale()
+        return locale.getDisplayLanguage(Locale.ENGLISH).takeIf { it.isNotBlank() }
+            ?: locale.displayLanguage.takeIf { it.isNotBlank() }
+            ?: "English"
+    }
+
+    private fun canonicalTargetLanguageKey(targetLanguage: String): String {
+        return resolveTargetLanguageCode(targetLanguage) ?: targetLanguage.trim().lowercase(Locale.ROOT)
+    }
+
+    private fun hasUsableGeminiItems(
+        sourceLines: List<String>,
+        items: List<GeminiLyricItem>,
+        targetLanguage: String
+    ): Boolean {
+        if (items.size != sourceLines.size) return false
+        val nonBlankPairs = sourceLines.zip(items).filter { (orig, _) -> orig.isNotBlank() }
+        if (nonBlankPairs.isEmpty()) return false
+
+        val langCode = resolveTargetLanguageCode(targetLanguage)
+        val nonBlankSource = nonBlankPairs.map { it.first }
+        if (requiresNonLatinTargetScript(langCode) && !matchesTargetLanguageScript(nonBlankSource, langCode)) {
+            val translated = nonBlankPairs.mapNotNull { (orig, item) ->
+                item.translated?.trim()?.takeIf { it.isNotBlank() && !it.equals(orig.trim(), ignoreCase = true) }
+            }
+            return translated.isNotEmpty() && matchesTargetLanguageScript(translated, langCode)
+        }
+
+        return nonBlankPairs.any { (orig, item) ->
+            val trimmedOrig = orig.trim()
+            val hasTrans = item.translated?.trim()?.let { it.isNotBlank() && !it.equals(trimmedOrig, ignoreCase = true) } == true
+            val hasRom = item.romanized?.trim()?.let { it.isNotBlank() && !it.equals(trimmedOrig, ignoreCase = true) } == true
+            hasTrans || hasRom
         }
     }
 
@@ -1907,14 +1970,14 @@ class LyricsRepositoryImpl @Inject constructor(
             val lines = lyrics.synced.map { it.line }
             if (lines.all { it.isBlank() }) return@withContext lyrics
             val textHash = hashLyricsText(lines)
-            val items = findCachedGeminiItems(dao, song, songIdentifier, resolvedTargetLanguage, preferredModel, textHash)
+            val items = findCachedGeminiItems(dao, song, songIdentifier, resolvedTargetLanguage, preferredModel, textHash, lines)
                 ?: return@withContext lyrics
             return@withContext applyGeminiItemsToSynced(lyrics, items)
         } else if (!lyrics.plain.isNullOrEmpty()) {
             val lines = lyrics.plain.map { it.substringBefore('\n') }
             if (lines.all { it.isBlank() }) return@withContext lyrics
             val textHash = hashLyricsText(lines)
-            val items = findCachedGeminiItems(dao, song, songIdentifier, resolvedTargetLanguage, preferredModel, textHash)
+            val items = findCachedGeminiItems(dao, song, songIdentifier, resolvedTargetLanguage, preferredModel, textHash, lines)
                 ?: return@withContext lyrics
             return@withContext applyGeminiItemsToPlain(lyrics, items, lines)
         }
@@ -1930,7 +1993,8 @@ class LyricsRepositoryImpl @Inject constructor(
     override suspend fun enrichLyricsWithGeminiResult(
         song: Song,
         lyrics: Lyrics,
-        targetLanguage: String
+        targetLanguage: String,
+        forceRefresh: Boolean
     ): Result<Lyrics> = withContext(Dispatchers.IO) {
         val client = geminiLyricsClient ?: return@withContext Result.success(lyrics)
         val dao = geminiLyricsDao ?: return@withContext Result.success(lyrics)
@@ -1945,79 +2009,90 @@ class LyricsRepositoryImpl @Inject constructor(
             val songIdentifier = song.id.ifBlank { song.contentUriString.ifBlank { song.path } }
             val trackKey = getGeminiLanguageTrackKey(songIdentifier, resolvedTargetLanguage)
 
+            suspend fun fetchAndCacheItems(lines: List<String>, textHash: String): Result<List<GeminiLyricItem>> {
+                val nonBlankEntries = lines.withIndex().filter { it.value.isNotBlank() }
+                val result = client.translateAndRomanize(
+                    lines = nonBlankEntries.map { it.value },
+                    apiKey = apiKey,
+                    targetLanguage = resolvedTargetLanguage,
+                    preferredModel = preferredModel
+                )
+                if (result.isFailure) {
+                    val ex = result.exceptionOrNull() ?: IOException("Gemini translation failed")
+                    Timber.tag(TAG).e(ex, "Gemini lyrics enrichment failed: %s", ex.message)
+                    return Result.failure(ex)
+                }
+                val fetchedNonBlank = result.getOrThrow()
+                if (fetchedNonBlank.size != nonBlankEntries.size) {
+                    return Result.failure(IOException("Gemini response item count mismatch"))
+                }
+                val fullItems = MutableList(lines.size) { GeminiLyricItem(original = "") }
+                nonBlankEntries.forEachIndexed { idx, (originalIndex, _) ->
+                    fullItems[originalIndex] = fetchedNonBlank[idx]
+                }
+                if (!hasUsableGeminiItems(lines, fullItems, resolvedTargetLanguage)) {
+                    return Result.failure(IOException("No usable translation returned for $resolvedTargetLanguage"))
+                }
+                dao.insertCache(
+                    GeminiLyricsCacheEntity(
+                        trackKey = trackKey,
+                        originalTextHash = textHash,
+                        structuredJson = gson.toJson(fullItems)
+                    )
+                )
+                saveGeminiDiskCache(song, resolvedTargetLanguage, textHash, fullItems)
+                return Result.success(fullItems)
+            }
+
             if (!lyrics.synced.isNullOrEmpty()) {
                 val lines = lyrics.synced.map { it.line }
                 if (lines.all { it.isBlank() }) return@withContext Result.success(lyrics)
 
                 val textHash = hashLyricsText(lines)
-                val cachedItems = findCachedGeminiItems(
-                    dao = dao,
-                    song = song,
-                    songIdentifier = songIdentifier,
-                    targetLanguage = resolvedTargetLanguage,
-                    preferredModel = preferredModel,
-                    textHash = textHash
-                )
-
-                val items: List<GeminiLyricItem> = cachedItems ?: run {
-                    val result = client.translateAndRomanize(lines, apiKey, resolvedTargetLanguage, preferredModel)
-                    if (result.isSuccess) {
-                        val fetchedItems = result.getOrThrow()
-                        dao.insertCache(
-                            GeminiLyricsCacheEntity(
-                                trackKey = trackKey,
-                                originalTextHash = textHash,
-                                structuredJson = gson.toJson(fetchedItems)
-                            )
-                        )
-                        saveGeminiDiskCache(song, resolvedTargetLanguage, textHash, fetchedItems)
-                        fetchedItems
-                    } else {
-                        val ex = result.exceptionOrNull() ?: IOException("Gemini translation failed")
-                        Timber.tag(TAG).e(ex, "Gemini lyrics enrichment failed: %s", ex.message)
-                        return@withContext Result.failure(ex)
-                    }
+                val cachedItems = if (forceRefresh) {
+                    null
+                } else {
+                    findCachedGeminiItems(
+                        dao = dao,
+                        song = song,
+                        songIdentifier = songIdentifier,
+                        targetLanguage = resolvedTargetLanguage,
+                        preferredModel = preferredModel,
+                        textHash = textHash,
+                        sourceLines = lines
+                    )
                 }
 
+                val items: List<GeminiLyricItem> = cachedItems
+                    ?: fetchAndCacheItems(lines, textHash).getOrElse { return@withContext Result.failure(it) }
+
                 val enrichedResult = applyGeminiItemsToSynced(lyrics, items)
-                cacheLyrics(song, enrichedResult)
+                lyricsCache.put(generateCacheKey(song.id), enrichedResult)
                 return@withContext Result.success(enrichedResult)
             } else if (!lyrics.plain.isNullOrEmpty()) {
                 val lines = lyrics.plain.map { it.substringBefore('\n') }
                 if (lines.all { it.isBlank() }) return@withContext Result.success(lyrics)
 
                 val textHash = hashLyricsText(lines)
-                val cachedItems = findCachedGeminiItems(
-                    dao = dao,
-                    song = song,
-                    songIdentifier = songIdentifier,
-                    targetLanguage = resolvedTargetLanguage,
-                    preferredModel = preferredModel,
-                    textHash = textHash
-                )
-
-                val items: List<GeminiLyricItem> = cachedItems ?: run {
-                    val result = client.translateAndRomanize(lines, apiKey, resolvedTargetLanguage, preferredModel)
-                    if (result.isSuccess) {
-                        val fetchedItems = result.getOrThrow()
-                        dao.insertCache(
-                            GeminiLyricsCacheEntity(
-                                trackKey = trackKey,
-                                originalTextHash = textHash,
-                                structuredJson = gson.toJson(fetchedItems)
-                            )
-                        )
-                        saveGeminiDiskCache(song, resolvedTargetLanguage, textHash, fetchedItems)
-                        fetchedItems
-                    } else {
-                        val ex = result.exceptionOrNull() ?: IOException("Gemini translation failed")
-                        Timber.tag(TAG).e(ex, "Gemini plain lyrics enrichment failed: %s", ex.message)
-                        return@withContext Result.failure(ex)
-                    }
+                val cachedItems = if (forceRefresh) {
+                    null
+                } else {
+                    findCachedGeminiItems(
+                        dao = dao,
+                        song = song,
+                        songIdentifier = songIdentifier,
+                        targetLanguage = resolvedTargetLanguage,
+                        preferredModel = preferredModel,
+                        textHash = textHash,
+                        sourceLines = lines
+                    )
                 }
 
+                val items: List<GeminiLyricItem> = cachedItems
+                    ?: fetchAndCacheItems(lines, textHash).getOrElse { return@withContext Result.failure(it) }
+
                 val enrichedResult = applyGeminiItemsToPlain(lyrics, items, lines)
-                cacheLyrics(song, enrichedResult)
+                lyricsCache.put(generateCacheKey(song.id), enrichedResult)
                 return@withContext Result.success(enrichedResult)
             }
 
@@ -2034,47 +2109,86 @@ class LyricsRepositoryImpl @Inject constructor(
         songIdentifier: String,
         targetLanguage: String,
         preferredModel: String,
-        textHash: String
+        textHash: String,
+        sourceLines: List<String>
     ): List<GeminiLyricItem>? {
+        fun usableOrNull(items: List<GeminiLyricItem>?): List<GeminiLyricItem>? =
+            items?.takeIf { hasUsableGeminiItems(sourceLines, it, targetLanguage) }
+
+        val languageCandidates = listOf(
+            targetLanguage,
+            getDefaultTargetLocale().displayLanguage
+        ).filter { it.isNotBlank() }.distinct()
+
         if (dao != null) {
-            val primary = dao.getCache(getGeminiLanguageTrackKey(songIdentifier, targetLanguage))
-            if (primary != null && primary.originalTextHash == textHash) {
-                deserializeGeminiItems(primary.structuredJson)?.let { return it }
+            val primaryKeys = buildList {
+                add(getGeminiLanguageTrackKey(songIdentifier, targetLanguage))
+                languageCandidates.forEach { lang ->
+                    add(getLegacyGeminiLanguageTrackKey(songIdentifier, lang))
+                }
+            }.distinct()
+            for (key in primaryKeys) {
+                val primary = dao.getCache(key)
+                if (primary != null && primary.originalTextHash == textHash) {
+                    usableOrNull(deserializeGeminiItems(primary.structuredJson))?.let { return it }
+                }
             }
 
-            val modelSpecific = dao.getCache(getGeminiTrackKey(songIdentifier, targetLanguage, preferredModel))
-            if (modelSpecific != null && modelSpecific.originalTextHash == textHash) {
-                deserializeGeminiItems(modelSpecific.structuredJson)?.let { return it }
+            val modelSpecificKeys = buildList {
+                add(getGeminiTrackKey(songIdentifier, targetLanguage, preferredModel))
+                languageCandidates.forEach { lang ->
+                    add(getLegacyGeminiTrackKey(songIdentifier, lang, preferredModel))
+                }
+            }.distinct()
+            for (key in modelSpecificKeys) {
+                val modelSpecific = dao.getCache(key)
+                if (modelSpecific != null && modelSpecific.originalTextHash == textHash) {
+                    usableOrNull(deserializeGeminiItems(modelSpecific.structuredJson))?.let { return it }
+                }
             }
 
-            val langPrefixMatch = dao.findCacheByPrefixAndHash(
-                getGeminiLanguagePrefix(songIdentifier, targetLanguage) + "%",
-                textHash
-            )
-            if (langPrefixMatch != null && langPrefixMatch.originalTextHash == textHash) {
-                deserializeGeminiItems(langPrefixMatch.structuredJson)?.let { return it }
+            val prefixCandidates = buildList {
+                add(getGeminiLanguagePrefix(songIdentifier, targetLanguage) + "%")
+                languageCandidates.forEach { lang ->
+                    add(getLegacyGeminiLanguagePrefix(songIdentifier, lang) + "%")
+                }
+            }.distinct()
+            for (prefix in prefixCandidates) {
+                val langPrefixMatch = dao.findCacheByPrefixAndHash(prefix, textHash)
+                if (langPrefixMatch != null && langPrefixMatch.originalTextHash == textHash) {
+                    usableOrNull(deserializeGeminiItems(langPrefixMatch.structuredJson))?.let { return it }
+                }
             }
 
             val legacyModels = (GeminiLyricsClient.PRESET_MODELS + GeminiLyricsClient.LEGACY_MODEL_ALIASES.keys).distinct()
             for (model in legacyModels) {
                 if (model.equals(preferredModel, ignoreCase = true)) continue
-                val legacy = dao.getCache(getGeminiTrackKey(songIdentifier, targetLanguage, model))
-                if (legacy != null && legacy.originalTextHash == textHash) {
-                    deserializeGeminiItems(legacy.structuredJson)?.let { return it }
+                for (lang in languageCandidates) {
+                    val legacy = dao.getCache(getLegacyGeminiTrackKey(songIdentifier, lang, model))
+                    if (legacy != null && legacy.originalTextHash == textHash) {
+                        usableOrNull(deserializeGeminiItems(legacy.structuredJson))?.let { return it }
+                    }
                 }
             }
         }
 
-        return readGeminiDiskCache(song, targetLanguage, textHash)
+        return usableOrNull(readGeminiDiskCache(song, targetLanguage, textHash))
     }
 
     private fun applyGeminiItemsToSynced(lyrics: Lyrics, items: List<GeminiLyricItem>): Lyrics {
         val synced = lyrics.synced ?: return lyrics
+        var appliedTranslations = 0
         val enrichedSynced = synced.mapIndexed { index, line ->
             val item = items.getOrNull(index)
             if (item != null) {
-                val rom = item.romanized?.takeIf { it.isNotBlank() && it != item.original }
-                val trans = item.translated?.takeIf { it.isNotBlank() && it != item.original }
+                val trimmedOrig = line.line.trim()
+                val rom = item.romanized?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals(trimmedOrig, ignoreCase = true) && !it.equals(item.original.trim(), ignoreCase = true)
+                }
+                val trans = item.translated?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals(trimmedOrig, ignoreCase = true) && !it.equals(item.original.trim(), ignoreCase = true)
+                }
+                if (trans != null) appliedTranslations++
                 line.copy(
                     translation = trans ?: line.translation,
                     romanization = rom ?: line.romanization
@@ -2083,7 +2197,14 @@ class LyricsRepositoryImpl @Inject constructor(
                 line
             }
         }
-        return lyrics.copy(synced = enrichedSynced, isAiTranslated = true)
+        val enrichedPlain = enrichedSynced.map { line ->
+            buildString {
+                append(line.line.ifBlank { line.background?.text.orEmpty() })
+                if (!line.romanization.isNullOrEmpty()) append("\n").append(line.romanization)
+                if (!line.translation.isNullOrEmpty()) append("\n").append(line.translation)
+            }
+        }
+        return lyrics.copy(synced = enrichedSynced, plain = enrichedPlain, isAiTranslated = appliedTranslations > 0)
     }
 
     private fun applyGeminiItemsToPlain(
@@ -2091,20 +2212,29 @@ class LyricsRepositoryImpl @Inject constructor(
         items: List<GeminiLyricItem>,
         baseLines: List<String>
     ): Lyrics {
+        var appliedTranslations = 0
         val enrichedPlain = baseLines.mapIndexed { index, orig ->
             val item = items.getOrNull(index)
             if (item != null) {
+                val trimmedOrig = orig.trim()
                 val parts = mutableListOf(orig)
-                val rom = item.romanized?.takeIf { it.isNotBlank() && it != orig }
-                val trans = item.translated?.takeIf { it.isNotBlank() && it != orig }
+                val rom = item.romanized?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals(trimmedOrig, ignoreCase = true)
+                }
+                val trans = item.translated?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals(trimmedOrig, ignoreCase = true)
+                }
                 if (rom != null) parts.add(rom)
-                if (trans != null) parts.add(trans)
+                if (trans != null) {
+                    parts.add(trans)
+                    appliedTranslations++
+                }
                 parts.joinToString("\n")
             } else {
                 orig
             }
         }
-        return lyrics.copy(plain = enrichedPlain, isAiTranslated = true)
+        return lyrics.copy(plain = enrichedPlain, isAiTranslated = appliedTranslations > 0)
     }
 
     private fun stableSongKeyHash(song: Song): String? {
@@ -2128,6 +2258,11 @@ class LyricsRepositoryImpl @Inject constructor(
     }
 
     private fun getGeminiLanguagePrefix(songId: String, targetLanguage: String): String {
+        val langHash = sha256Hex("lang:${canonicalTargetLanguageKey(targetLanguage)}")
+        return "${getGeminiSongPrefix(songId)}${langHash}_"
+    }
+
+    private fun getLegacyGeminiLanguagePrefix(songId: String, targetLanguage: String): String {
         val langHash = sha256Hex("lang:${targetLanguage.trim().lowercase(Locale.ROOT)}")
         return "${getGeminiSongPrefix(songId)}${langHash}_"
     }
@@ -2136,7 +2271,19 @@ class LyricsRepositoryImpl @Inject constructor(
         return "${getGeminiLanguagePrefix(songId, targetLanguage)}v2"
     }
 
+    private fun getLegacyGeminiLanguageTrackKey(songId: String, targetLanguage: String): String {
+        return "${getLegacyGeminiLanguagePrefix(songId, targetLanguage)}v2"
+    }
+
     private fun getGeminiTrackKey(songId: String, targetLanguage: String, model: String): String {
+        val prefix = getGeminiSongPrefix(songId)
+        val normalizedLang = canonicalTargetLanguageKey(targetLanguage)
+        val normalizedModel = model.trim().lowercase(Locale.ROOT)
+        val subKey = "$normalizedLang:$normalizedModel"
+        return "$prefix${sha256Hex(subKey)}"
+    }
+
+    private fun getLegacyGeminiTrackKey(songId: String, targetLanguage: String, model: String): String {
         val prefix = getGeminiSongPrefix(songId)
         val normalizedLang = targetLanguage.trim().lowercase(Locale.ROOT)
         val normalizedModel = model.trim().lowercase(Locale.ROOT)
@@ -2154,7 +2301,7 @@ class LyricsRepositoryImpl @Inject constructor(
         val stableHash = stableSongKeyHash(song) ?: return
         runCatching {
             lyricsDir.mkdirs()
-            val langHash = sha256Hex(targetLanguage.trim().lowercase(Locale.ROOT)).take(16)
+            val langHash = sha256Hex(canonicalTargetLanguageKey(targetLanguage)).take(16)
             val file = File(lyricsDir, "gemini_${stableHash}_$langHash.json")
             val payload = GeminiDiskCachePayload(textHash = textHash, items = items)
             file.writeText(gson.toJson(payload))
@@ -2171,13 +2318,22 @@ class LyricsRepositoryImpl @Inject constructor(
     ): List<GeminiLyricItem>? {
         val lyricsDir = lyricsCacheDir() ?: return null
         val stableHash = stableSongKeyHash(song) ?: return null
-        val langHash = sha256Hex(targetLanguage.trim().lowercase(Locale.ROOT)).take(16)
-        val file = File(lyricsDir, "gemini_${stableHash}_$langHash.json")
-        if (!file.exists()) return null
-        val payload = runCatching {
-            gson.fromJson(file.readText(), GeminiDiskCachePayload::class.java)
-        }.getOrNull() ?: return null
-        return payload.items.takeIf { payload.textHash == textHash && it.isNotEmpty() }
+        val keys = listOf(
+            canonicalTargetLanguageKey(targetLanguage),
+            targetLanguage.trim().lowercase(Locale.ROOT),
+            getDefaultTargetLocale().displayLanguage.trim().lowercase(Locale.ROOT)
+        ).filter { it.isNotBlank() }.distinct()
+        for (key in keys) {
+            val langHash = sha256Hex(key).take(16)
+            val file = File(lyricsDir, "gemini_${stableHash}_$langHash.json")
+            if (!file.exists()) continue
+            val payload = runCatching {
+                gson.fromJson(file.readText(), GeminiDiskCachePayload::class.java)
+            }.getOrNull() ?: continue
+            val items = payload.items.takeIf { payload.textHash == textHash && it.isNotEmpty() }
+            if (items != null) return items
+        }
+        return null
     }
 
     private fun hashLyricsText(lines: List<String>): String {
@@ -2207,25 +2363,8 @@ class LyricsRepositoryImpl @Inject constructor(
     override fun cacheLyrics(song: Song, lyrics: Lyrics) {
         val cacheKey = generateCacheKey(song.id)
         lyricsCache.put(cacheKey, lyrics)
-        saveLocalLyricsJson(song, lyrics)
-        song.id.toLongOrNull()?.let { songIdLong ->
-            val rawContent = lyricsToRawContent(lyrics)
-            if (!rawContent.isNullOrBlank()) {
-                repositoryScope.launch {
-                    try {
-                        lyricsDao.insert(
-                            com.lostf1sh.pixelplayeross.data.database.LyricsEntity(
-                                songId = songIdLong,
-                                content = rawContent,
-                                isSynced = !lyrics.synced.isNullOrEmpty(),
-                                source = "local_cache"
-                            )
-                        )
-                    } catch (e: Exception) {
-                        Timber.tag(TAG).w(e, "Error saving cached lyrics to DB")
-                    }
-                }
-            }
+        if (!lyrics.isAiTranslated) {
+            saveLocalLyricsJson(song, lyrics)
         }
     }
 

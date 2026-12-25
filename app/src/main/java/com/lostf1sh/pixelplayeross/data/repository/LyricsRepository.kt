@@ -103,6 +103,7 @@ interface LyricsRepository {
     suspend fun enrichLyricsWithGeminiResult(
         song: Song,
         lyrics: Lyrics,
-        targetLanguage: String = "English"
+        targetLanguage: String = "English",
+        forceRefresh: Boolean = false
     ): Result<Lyrics>
 }

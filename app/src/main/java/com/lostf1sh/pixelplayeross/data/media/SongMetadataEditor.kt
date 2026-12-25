@@ -564,6 +564,11 @@ class SongMetadataEditor(
                 trackNumber = newTrackNumber,
                 discNumber = newDiscNumber
             )
+            if (trimmedLyrics.isNotBlank()) {
+                musicDao.updateLyrics(songId, trimmedLyrics)
+            } else {
+                musicDao.resetLyrics(songId)
+            }
 
             coverArtUpdate?.let {
                 AlbumArtUtils.clearCacheForSong(context, songId)
@@ -1076,6 +1081,14 @@ class SongMetadataEditor(
                 }
                 propertyMap.upsertOrRemove("COMPOSER", newComposer)
                 propertyMap.upsertOrRemove("GENRE", newGenre)
+                propertyMap.keys
+                    .filter {
+                        it.equals("SYNCEDLYRICS", ignoreCase = true) ||
+                            it.equals("TTML", ignoreCase = true) ||
+                            it.equals("UNSYNCEDLYRICS", ignoreCase = true)
+                    }
+                    .toList()
+                    .forEach { propertyMap.remove(it) }
                 propertyMap.upsertOrRemove("LYRICS", newLyrics)
                 propertyMap["TRACKNUMBER"] = arrayOf(newTrackNumber.toString())
                 if (newDiscNumber != null && newDiscNumber > 0) {
@@ -1186,6 +1199,15 @@ class SongMetadataEditor(
                 tag.deleteField(FieldKey.GENRE)
             }
             
+            if (tag is VorbisCommentTag) {
+                tag.deleteField("SYNCEDLYRICS")
+                tag.deleteField("TTML")
+                tag.deleteField("UNSYNCEDLYRICS")
+            } else if (tag is FlacTag) {
+                tag.vorbisCommentTag?.deleteField("SYNCEDLYRICS")
+                tag.vorbisCommentTag?.deleteField("TTML")
+                tag.vorbisCommentTag?.deleteField("UNSYNCEDLYRICS")
+            }
             if (newLyrics.isNotBlank()) {
                 tag.setField(FieldKey.LYRICS, newLyrics)
             } else {
@@ -1309,6 +1331,9 @@ class SongMetadataEditor(
             tags.replaceSingleComment("COMPOSER", newComposer)
             tags.replaceSingleComment("ALBUM", newAlbum)
             tags.replaceSingleComment("GENRE", newGenre)
+            tags.replaceSingleComment("SYNCEDLYRICS", null)
+            tags.replaceSingleComment("TTML", null)
+            tags.replaceSingleComment("UNSYNCEDLYRICS", null)
             tags.replaceSingleComment("LYRICS", newLyrics)
             tags.replaceSingleComment("TRACKNUMBER", newTrackNumber.takeIf { it > 0 }?.toString())
             tags.replaceSingleComment("DISCNUMBER", newDiscNumber?.takeIf { it > 0 }?.toString())

@@ -164,4 +164,65 @@ class GeminiLyricsClientTest {
         assertEquals("gemini-3.8-flash", GeminiLyricsClient.normalizeModelName("gemini-2.5-pro"))
         assertEquals("gemini-4-hydrogen", GeminiLyricsClient.normalizeModelName("gemini-4-hydrogen"))
     }
+
+    @Test
+    fun parseGeminiResponse_ignoresThoughtPartsAndUsesAnswerPart() {
+        val apiResponse = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "thought": true,
+                        "text": "Thinking draft: [{\"original\":\"bad\",\"translated\":\"bad\"}]"
+                      },
+                      {
+                        "text": "[{\"original\":\"Hello\",\"romanized\":\"Hello\",\"translated\":\"Привет\"}]"
+                      }
+                    ],
+                    "role": "model"
+                  },
+                  "finishReason": "STOP"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = client.parseGeminiResponse(apiResponse)
+        assertNotNull(items)
+        assertEquals(1, items?.size)
+        assertEquals("Hello", items?.first()?.original)
+        assertEquals("Привет", items?.first()?.translated)
+    }
+
+    @Test
+    fun validateParsedItems_rejectsUntranslatedLinesForNonLatinTargetAndAcceptsCyrillic() {
+        val lines = listOf("Put your money where your mouth be")
+        val untranslated = listOf(
+            GeminiLyricItem(
+                original = "Put your money where your mouth be",
+                romanized = "Put your money where your mouth be",
+                translated = "Put your money where your mouth be"
+            )
+        )
+        val englishEcho = listOf(
+            GeminiLyricItem(
+                original = "Put your money where your mouth be",
+                romanized = "Put your money where your mouth be",
+                translated = "Back up what you say"
+            )
+        )
+        val translated = listOf(
+            GeminiLyricItem(
+                original = "Put your money where your mouth be",
+                romanized = "Put your money where your mouth be",
+                translated = "Отвечай за свои слова"
+            )
+        )
+
+        assertNotNull(client.validateParsedItems(lines, untranslated, targetLanguage = "Russian"))
+        assertNotNull(client.validateParsedItems(lines, englishEcho, targetLanguage = "Russian"))
+        assertNull(client.validateParsedItems(lines, translated, targetLanguage = "Russian"))
+    }
 }

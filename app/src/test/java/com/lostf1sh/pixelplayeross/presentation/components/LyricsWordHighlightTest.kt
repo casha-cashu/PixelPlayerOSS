@@ -340,4 +340,34 @@ class LyricsWordHighlightTest {
         )
         assertTrue(fullyTranslated.hasSubstantialTranslation("ru"))
     }
+
+    @Test
+    fun hasSubstantialTranslation_requiresActualTargetScriptTranslationEvenWhenAiFlagSet() {
+        val emptyAiFlag = Lyrics(
+            synced = listOf(
+                SyncedLine(1000, "Put your money where your mouth be"),
+                SyncedLine(2000, "Aye, aye, aye, aye")
+            ),
+            isAiTranslated = true
+        )
+        assertFalse(emptyAiFlag.hasSubstantialTranslation("ru"))
+
+        val untranslatedEnglishAiFlag = Lyrics(
+            synced = listOf(
+                SyncedLine(1000, "Put your money where your mouth be", translation = "Put your money where your mouth be"),
+                SyncedLine(2000, "Aye, aye, aye, aye", translation = "English unchanged line")
+            ),
+            isAiTranslated = true
+        )
+        assertFalse(untranslatedEnglishAiFlag.hasSubstantialTranslation("ru"))
+
+        val translatedRussianAiFlag = Lyrics(
+            synced = listOf(
+                SyncedLine(1000, "Put your money where your mouth be", translation = "Отвечай за свои слова"),
+                SyncedLine(2000, "Aye, aye, aye, aye")
+            ),
+            isAiTranslated = true
+        )
+        assertTrue(translatedRussianAiFlag.hasSubstantialTranslation("ru"))
+    }
 }

@@ -272,7 +272,8 @@ object AppModule {
         userPreferencesRepository: UserPreferencesRepository,
         geminiLyricsClient: GeminiLyricsClient,
         geminiLyricsDao: GeminiLyricsDao,
-        externalLyricsClient: com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient
+        externalLyricsClient: com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient,
+        musicDao: MusicDao
     ): LyricsRepository {
         return LyricsRepositoryImpl(
             context = context,
@@ -282,7 +283,8 @@ object AppModule {
             userPreferencesRepository = userPreferencesRepository,
             geminiLyricsClient = geminiLyricsClient,
             geminiLyricsDao = geminiLyricsDao,
-            externalLyricsClient = externalLyricsClient
+            externalLyricsClient = externalLyricsClient,
+            musicDao = musicDao
         )
     }
 

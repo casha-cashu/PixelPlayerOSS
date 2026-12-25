@@ -3,6 +3,9 @@ package com.lostf1sh.pixelplayeross.data.network.gemini
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.lostf1sh.pixelplayeross.data.model.GeminiLyricItem
+import com.lostf1sh.pixelplayeross.data.model.matchesTargetLanguageScript
+import com.lostf1sh.pixelplayeross.data.model.requiresNonLatinTargetScript
+import com.lostf1sh.pixelplayeross.data.model.resolveTargetLanguageCode
 import com.lostf1sh.pixelplayeross.di.FastOkHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -150,7 +153,7 @@ class GeminiLyricsClient @Inject constructor(
                         return@use
                     }
 
-                    val validationError = validateParsedItems(lines, parsedItems)
+                    val validationError = validateParsedItems(lines, parsedItems, targetLanguage)
                     if (validationError != null) {
                         Timber.tag(TAG).w("Gemini model %s validation failed: %s", model, validationError)
                         lastError = IOException("Gemini response validation failed: $validationError")
@@ -197,7 +200,7 @@ class GeminiLyricsClient @Inject constructor(
             For each line provide:
             - "original": the input line text exactly as given (without the numeric prefix)
             - "romanized": accurate phonetic Latin romanization (Romaji for Japanese, Pinyin with tone marks or tone-free for Chinese, Revised Romanization for Korean, Latin transliteration for Cyrillic/Greek/Arabic/Hebrew/Hindi/etc.). If the line is already in Latin script or instrumental, repeat the original line.
-            - "translated": natural, lyrical translation into $targetLanguage.
+            - "translated": natural, lyrical translation written in $targetLanguage (do not leave lines untranslated in the source language unless a line is already in $targetLanguage or purely names/vocalizations).
 
             Input lines:
             $numberedLines
@@ -252,8 +255,13 @@ class GeminiLyricsClient @Inject constructor(
             val parts = content["parts"] as? List<*> ?: return null
             if (parts.isEmpty()) return null
 
-            val textContent = parts.mapNotNull { (it as? Map<*, *>)?.get("text") as? String }
-                .firstOrNull { it.isNotBlank() } ?: return null
+            val partMaps = parts.mapNotNull { it as? Map<*, *> }
+            val nonThoughtTexts = partMaps
+                .filter { (it["thought"] as? Boolean) != true }
+                .mapNotNull { (it["text"] as? String)?.takeIf(String::isNotBlank) }
+            val textContent = nonThoughtTexts.lastOrNull()
+                ?: partMaps.mapNotNull { (it["text"] as? String)?.takeIf(String::isNotBlank) }.lastOrNull()
+                ?: return null
 
             parseStructuredLyricsJson(textContent)
         } catch (e: Exception) {
@@ -292,7 +300,11 @@ class GeminiLyricsClient @Inject constructor(
      * Validates that the parsed [items] correspond 1:1 in count and order to the [expectedLines].
      * Returns null if valid, or an error description string if invalid.
      */
-    internal fun validateParsedItems(expectedLines: List<String>, items: List<GeminiLyricItem>): String? {
+    internal fun validateParsedItems(
+        expectedLines: List<String>,
+        items: List<GeminiLyricItem>,
+        targetLanguage: String? = null
+    ): String? {
         if (items.size != expectedLines.size) {
             return "Item count mismatch: expected ${expectedLines.size}, got ${items.size}"
         }
@@ -309,6 +321,28 @@ class GeminiLyricsClient @Inject constructor(
                 val actualNorm = normalizeForComparison(actualStripped)
                 if (expectedNorm != actualNorm && !actualNorm.contains(expectedNorm) && !expectedNorm.contains(actualNorm)) {
                     return "Line $i mismatch: expected '$expected' but got '$actual'"
+                }
+            }
+        }
+        if (targetLanguage != null) {
+            val nonBlankExpected = expectedLines.filter { it.isNotBlank() }
+            if (nonBlankExpected.isNotEmpty()) {
+                val anyNonBlankTranslation = items.zip(expectedLines)
+                    .filter { (_, orig) -> orig.isNotBlank() }
+                    .any { (item, _) -> !item.translated.isNullOrBlank() }
+                if (!anyNonBlankTranslation) {
+                    return "Translation fields are empty"
+                }
+                val langCode = resolveTargetLanguageCode(targetLanguage)
+                if (requiresNonLatinTargetScript(langCode) && !matchesTargetLanguageScript(nonBlankExpected, langCode)) {
+                    val changedTranslations = items.zip(expectedLines).mapNotNull { (item, orig) ->
+                        item.translated?.trim()?.takeIf {
+                            it.isNotBlank() && !it.equals(orig.trim(), ignoreCase = true)
+                        }
+                    }
+                    if (changedTranslations.isEmpty() || !matchesTargetLanguageScript(changedTranslations, langCode)) {
+                        return "Gemini response did not translate lines into $targetLanguage"
+                    }
                 }
             }
         }

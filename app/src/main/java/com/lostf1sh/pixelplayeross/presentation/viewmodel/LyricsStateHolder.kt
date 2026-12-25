@@ -218,38 +218,47 @@ class LyricsStateHolder @Inject constructor(
                 }
             }
 
-            val localSourceChecks: List<suspend () -> Pair<String, Int>?> = when (sourcePreference) {
-                LyricsSourcePreference.API_FIRST -> emptyList()
-                LyricsSourcePreference.EMBEDDED_FIRST -> listOf(
-                    { readEmbeddedLyricsFromFile(song)?.let { it to R.string.lyrics_embedded_already_available } },
-                    { readLocalLyricsFile(song)?.let { it to R.string.local_lrc_already_available } }
-                )
-                LyricsSourcePreference.LOCAL_FIRST -> listOf(
-                    { readLocalLyricsFile(song)?.let { it to R.string.local_lrc_already_available } },
-                    { readEmbeddedLyricsFromFile(song)?.let { it to R.string.lyrics_embedded_already_available } }
-                )
-            }
+            if (!forcePickResults) {
+                val localSourceChecks: List<suspend () -> Pair<String, Int>?> = when (sourcePreference) {
+                    LyricsSourcePreference.API_FIRST -> emptyList()
+                    LyricsSourcePreference.EMBEDDED_FIRST -> listOf(
+                        { readEmbeddedLyricsFromFile(song)?.let { it to R.string.lyrics_embedded_already_available } },
+                        { readLocalLyricsFile(song)?.let { it to R.string.local_lrc_already_available } }
+                    )
+                    LyricsSourcePreference.LOCAL_FIRST -> listOf(
+                        { readLocalLyricsFile(song)?.let { it to R.string.local_lrc_already_available } },
+                        { readEmbeddedLyricsFromFile(song)?.let { it to R.string.lyrics_embedded_already_available } }
+                    )
+                }
 
-            for (sourceCheck in localSourceChecks) {
-                val result = withContext(Dispatchers.IO) { sourceCheck() }
-                if (result != null) {
-                    val (rawLyrics, messageResId) = result
-                    val parsed = LyricsUtils.parseLyrics(rawLyrics)
-                    if (hasValidLyrics(parsed)) {
-                        val baseLyrics = parsed.copy(areFromRemote = false)
-                        val lyrics = withContext(Dispatchers.IO) {
-                            musicRepository.enrichLyricsWithGemini(song, baseLyrics)
+                for (sourceCheck in localSourceChecks) {
+                    val result = withContext(Dispatchers.IO) { sourceCheck() }
+                    if (result != null) {
+                        val (rawLyrics, messageResId) = result
+                        val parsed = LyricsUtils.parseLyrics(rawLyrics)
+                        if (hasValidLyrics(parsed)) {
+                            val baseLyrics = parsed.copy(areFromRemote = false)
+                            val songId = song.id.toLongOrNull()
+                            if (songId != null) {
+                                musicRepository.updateLyrics(songId, rawLyrics)
+                            }
+                            val optimisticSong = song.copy(lyrics = rawLyrics)
+                            _songUpdates.emit(optimisticSong to baseLyrics)
+                            _searchUiState.value = LyricsSearchUiState.Success(baseLyrics)
+                            _messageEvents.emit(contextHelper(messageResId))
+
+                            val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
+                                .getOrDefault(false)
+                            if (geminiEnabled) {
+                                val enriched = withContext(Dispatchers.IO) {
+                                    musicRepository.enrichLyricsWithGemini(optimisticSong, baseLyrics)
+                                }
+                                if (enriched != baseLyrics) {
+                                    _songUpdates.emit(optimisticSong to enriched)
+                                }
+                            }
+                            return@launch
                         }
-                        _searchUiState.value = LyricsSearchUiState.Success(lyrics)
-
-                        val songId = song.id.toLongOrNull()
-                        if (songId != null) {
-                            musicRepository.updateLyrics(songId, rawLyrics)
-                        }
-
-                        _songUpdates.emit(song.copy(lyrics = rawLyrics) to lyrics)
-                        _messageEvents.emit(contextHelper(messageResId))
-                        return@launch
                     }
                 }
             }
@@ -265,13 +274,24 @@ class LyricsStateHolder @Inject constructor(
             } else {
                 musicRepository.getLyricsFromRemote(song)
                     .onSuccess { (lyrics, rawLyrics) ->
-                        val enriched = withContext(Dispatchers.IO) {
-                            musicRepository.enrichLyricsWithGemini(song, lyrics)
-                        }
-                        _searchUiState.value = LyricsSearchUiState.Success(enriched)
+                        val optimisticSong = song.withPersistedLyrics(rawLyrics, refreshedAlbumArtUri = null)
+                        _songUpdates.emit(optimisticSong to lyrics)
+                        _searchUiState.value = LyricsSearchUiState.Success(lyrics)
                         val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(song, rawLyrics)
                         val updatedSong = song.withPersistedLyrics(rawLyrics, refreshedAlbumArtUri)
-                        _songUpdates.emit(updatedSong to enriched)
+                        if (refreshedAlbumArtUri != null && refreshedAlbumArtUri != song.albumArtUriString) {
+                            _songUpdates.emit(updatedSong to lyrics)
+                        }
+                        val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
+                            .getOrDefault(false)
+                        if (geminiEnabled && !lyrics.hasSubstantialTranslation()) {
+                            val enriched = withContext(Dispatchers.IO) {
+                                musicRepository.enrichLyricsWithGemini(updatedSong, lyrics)
+                            }
+                            if (enriched != lyrics) {
+                                _songUpdates.emit(updatedSong to enriched)
+                            }
+                        }
                     }
                     .onFailure { error ->
                         if (error is NoLyricsFoundException) {
@@ -310,23 +330,31 @@ class LyricsStateHolder @Inject constructor(
      * Accept a search result.
      */
     fun acceptLyricsSearchResult(result: LyricsSearchResult, currentSong: Song) {
-        scope?.launch {
+        loadingJob?.cancel()
+        pendingLoad = null
+        loadingScope = scope
+        loadingJob = scope?.launch {
             val remoteLyrics = result.lyrics.copy(
                 areFromRemote = true,
                 remoteProvider = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(result.record.providerName)
             )
-            // Apply picked lyrics immediately without blocking UI on AI translation.
-            _searchUiState.value = LyricsSearchUiState.Success(remoteLyrics)
+            val optimisticSong = currentSong.withPersistedLyrics(result.rawLyrics, refreshedAlbumArtUri = null)
 
             currentSong.id.toLongOrNull()?.let { songId ->
                 musicRepository.updateLyrics(songId, result.rawLyrics)
             }
+            musicRepository.cacheLyrics(optimisticSong, remoteLyrics)
+
+            // Emit the picked lyrics BEFORE signalling Success so LyricsSheet never sees lyrics == null
+            // and opens a second FetchLyricsDialog.
+            _songUpdates.emit(optimisticSong to remoteLyrics)
+            _searchUiState.value = LyricsSearchUiState.Success(remoteLyrics)
 
             val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(currentSong, result.rawLyrics)
             val updatedSong = currentSong.withPersistedLyrics(result.rawLyrics, refreshedAlbumArtUri)
-            musicRepository.cacheLyrics(updatedSong, remoteLyrics)
-
-            _songUpdates.emit(updatedSong to remoteLyrics)
+            if (refreshedAlbumArtUri != null && refreshedAlbumArtUri != currentSong.albumArtUriString) {
+                _songUpdates.emit(updatedSong to remoteLyrics)
+            }
 
             val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
                 .getOrDefault(false)
@@ -336,7 +364,6 @@ class LyricsStateHolder @Inject constructor(
                 }
                 if (enriched != remoteLyrics) {
                     musicRepository.cacheLyrics(updatedSong, enriched)
-                    _searchUiState.value = LyricsSearchUiState.Success(enriched)
                     _songUpdates.emit(updatedSong to enriched)
                 }
             }
@@ -347,16 +374,25 @@ class LyricsStateHolder @Inject constructor(
      * Import from file.
      */
     fun importLyricsFromFile(songId: Long, validatedImport: ValidatedLyricsImport, currentSong: Song?) {
-        scope?.launch {
+        loadingJob?.cancel()
+        pendingLoad = null
+        loadingScope = scope
+        loadingJob = scope?.launch {
             val sanitizedContent = validatedImport.sanitizedContent
             val parsedLyrics = validatedImport.parsedLyrics
 
             musicRepository.updateLyrics(songId, sanitizedContent)
 
             if (currentSong != null && currentSong.id.toLongOrNull() == songId) {
+                val validLyrics = parsedLyrics.takeIf(::hasValidLyrics)
+                val optimisticSong = currentSong.withPersistedLyrics(sanitizedContent, refreshedAlbumArtUri = null)
+                _songUpdates.emit(optimisticSong to validLyrics)
+
                 val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(currentSong, sanitizedContent)
-                val updatedSong = currentSong.withPersistedLyrics(sanitizedContent, refreshedAlbumArtUri)
-                _songUpdates.emit(updatedSong to parsedLyrics.takeIf(::hasValidLyrics))
+                if (refreshedAlbumArtUri != null && refreshedAlbumArtUri != currentSong.albumArtUriString) {
+                    val updatedSong = currentSong.withPersistedLyrics(sanitizedContent, refreshedAlbumArtUri)
+                    _songUpdates.emit(updatedSong to validLyrics)
+                }
             }
 
             _messageEvents.emit("Lyrics imported successfully!")
@@ -364,8 +400,11 @@ class LyricsStateHolder @Inject constructor(
     }
 
     fun resetLyrics(songId: Long) {
+        loadingJob?.cancel()
+        pendingLoad = null
         resetSearchState()
-        scope?.launch {
+        loadingScope = scope
+        loadingJob = scope?.launch {
             musicRepository.resetLyrics(songId)
             _songUpdates.emit(Song.emptySong().copy(id = songId.toString()) to null)
         }

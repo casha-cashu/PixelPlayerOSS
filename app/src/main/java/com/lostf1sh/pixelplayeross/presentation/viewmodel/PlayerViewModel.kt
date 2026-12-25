@@ -43,8 +43,12 @@ import com.lostf1sh.pixelplayeross.data.model.Album
 import com.lostf1sh.pixelplayeross.data.model.Artist
 import com.lostf1sh.pixelplayeross.data.model.FolderSource
 import com.lostf1sh.pixelplayeross.data.model.Genre
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
 import com.lostf1sh.pixelplayeross.data.model.Lyrics
 import com.lostf1sh.pixelplayeross.data.model.LyricsSourcePreference
+import com.lostf1sh.pixelplayeross.data.model.hasSubstantialTranslation
+import com.lostf1sh.pixelplayeross.data.preferences.dataStore
 import com.lostf1sh.pixelplayeross.data.model.SearchFilterType
 import com.lostf1sh.pixelplayeross.data.model.Song
 import com.lostf1sh.pixelplayeross.data.model.SortOption
@@ -995,19 +999,20 @@ class PlayerViewModel @Inject constructor(
             lyricsStateHolder.songUpdates.collect { update: Pair<com.lostf1sh.pixelplayeross.data.model.Song, com.lostf1sh.pixelplayeross.data.model.Lyrics?> ->
                 val song = update.first
                 val lyrics = update.second
+                val isReset = song.title.isEmpty() && lyrics == null
                 if (playbackStateHolder.stablePlayerState.value.currentSong?.id == song.id) {
                     val currentSong = playbackStateHolder.stablePlayerState.value.currentSong
                     val safeSong = if (song.title.isEmpty() && currentSong != null) {
-                        currentSong.copy(lyrics = "")
+                        currentSong.copy(lyrics = null)
                     } else {
                         song
                     }
-                    updateSongInStates(safeSong, lyrics)
+                    updateSongInStates(safeSong, lyrics, clearLyrics = isReset)
                 }
                 if (_selectedSongForInfo.value?.id == song.id) {
                     val currentSelected = _selectedSongForInfo.value
                     if (song.title.isEmpty() && currentSelected != null) {
-                        _selectedSongForInfo.value = currentSelected.copy(lyrics = "")
+                        _selectedSongForInfo.value = currentSelected.copy(lyrics = null)
                     } else {
                         _selectedSongForInfo.value = song
                     }
@@ -5023,7 +5028,8 @@ class PlayerViewModel @Inject constructor(
     private fun updateSongInStates(
         updatedSong: Song,
         newLyrics: Lyrics? = null,
-        isLoadingLyrics: Boolean? = null
+        isLoadingLyrics: Boolean? = null,
+        clearLyrics: Boolean = false
     ) {
         val currentQueue = _playerUiState.value.currentPlaybackQueue
         val updatedQueue = currentQueue.replaceSong(updatedSong)
@@ -5033,7 +5039,11 @@ class PlayerViewModel @Inject constructor(
         }
 
         playbackStateHolder.updateStablePlayerState { state ->
-            val finalLyrics = newLyrics ?: state.lyrics
+            val finalLyrics = when {
+                clearLyrics -> null
+                newLyrics != null -> newLyrics
+                else -> state.lyrics
+            }
             state.copy(
                 currentSong = updatedSong,
                 lyrics = if (state.currentSong?.id == updatedSong.id) finalLyrics else state.lyrics,
@@ -5111,9 +5121,28 @@ class PlayerViewModel @Inject constructor(
             }
             return
         }
-        if (currentLyrics.isAiTranslated) {
+        val locale = context.resources?.configuration?.locales?.takeIf { !it.isEmpty }?.get(0)
+            ?: java.util.Locale.getDefault()
+        val targetLang = locale.getDisplayLanguage(java.util.Locale.ENGLISH).takeIf { it.isNotBlank() }
+            ?: locale.displayLanguage.takeIf { it.isNotBlank() }
+            ?: "English"
+        val targetLangCode = locale.language.takeIf { it.isNotBlank() }
+        val hasGenuineAiTranslation = currentLyrics.isAiTranslated &&
+            currentLyrics.hasSubstantialTranslation(targetLangCode)
+        if (hasGenuineAiTranslation) {
             viewModelScope.launch {
-                _toastEvents.emit(context.getString(R.string.lyrics_translate_already_translated))
+                val translationPrefKey = booleanPreferencesKey("show_lyrics_translation")
+                val isShown = runCatching {
+                    context.dataStore.data.first()[translationPrefKey] ?: true
+                }.getOrDefault(true)
+                if (!isShown) {
+                    runCatching {
+                        context.dataStore.edit { prefs -> prefs[translationPrefKey] = true }
+                    }
+                    _toastEvents.emit(context.getString(R.string.lyrics_translate_success))
+                } else {
+                    _toastEvents.emit(context.getString(R.string.lyrics_translate_already_translated))
+                }
             }
             return
         }
@@ -5136,21 +5165,23 @@ class PlayerViewModel @Inject constructor(
                 Timber.tag("PlayerViewModel").i("Starting Gemini lyrics translation for: %s (id=%s)", currentSong.title, requestedSongId)
                 _toastEvents.emit(context.getString(R.string.lyrics_translate_progress))
 
-                val locale = context.resources.configuration.locales.get(0) ?: java.util.Locale.getDefault()
-                val targetLang = locale.displayLanguage.takeIf { it.isNotBlank() } ?: "English"
-
                 val result = musicRepository.enrichLyricsWithGeminiResult(
                     song = currentSong,
                     lyrics = currentLyrics,
-                    targetLanguage = targetLang
+                    targetLanguage = targetLang,
+                    forceRefresh = true
                 )
 
                 if (result.isSuccess) {
                     val enriched = result.getOrThrow()
-                    val hasTranslationOrRomanization = enriched.synced?.any { !it.translation.isNullOrBlank() || !it.romanization.isNullOrBlank() } == true ||
-                        enriched.plain?.any { it.contains("\n") } == true
+                    val hasTranslationOrRomanization = enriched.hasSubstantialTranslation(targetLangCode) ||
+                        enriched.synced?.any { !it.translation.isNullOrBlank() || !it.romanization.isNullOrBlank() } == true ||
+                        enriched.plain?.any { '\n' in it } == true
                     if (hasTranslationOrRomanization) {
-                        musicRepository.cacheLyrics(currentSong, enriched)
+                        val translationPrefKey = booleanPreferencesKey("show_lyrics_translation")
+                        runCatching {
+                            context.dataStore.edit { prefs -> prefs[translationPrefKey] = true }
+                        }
                         val activeSongId = stablePlayerState.value.currentSong?.id
                         if (activeSongId == requestedSongId) {
                             playbackStateHolder.updateStablePlayerState { it.copy(lyrics = enriched) }

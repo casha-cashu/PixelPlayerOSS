@@ -333,7 +333,8 @@ fun LyricsSheet(
     val currentSong by remember(stablePlayerState) { derivedStateOf { stablePlayerState.currentSong } }
 
     val hasTranslatedLyrics = remember(lyrics) {
-        lyrics?.synced?.any { !it.translation.isNullOrBlank() } == true
+        lyrics?.synced?.any { !it.translation.isNullOrBlank() } == true ||
+            lyrics?.plain?.any { '\n' in it } == true
     }
 
     val hasRomanizedLyrics = remember(lyrics) {

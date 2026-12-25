@@ -38,20 +38,26 @@ fun List<SyncedLine>.hasRealWordTimings(): Boolean =
     any { it.hasRealWordTimings() }
 
 /**
- * Returns true when this lyrics object was AI-translated OR when at least half of non-blank lines
- * carry a translation matching the target script (so English backing-vocal / overlay lines paired
- * by identical LRC timestamp are not mistaken for e.g. a Russian translation).
+ * Returns true when this lyrics object carries actual non-blank translations distinct from the
+ * original lines and matching the target script (so English backing-vocal / overlay lines paired
+ * by identical LRC timestamp or empty AI responses are not mistaken for e.g. a Russian translation).
  */
 fun Lyrics.hasSubstantialTranslation(targetLanguageCode: String? = java.util.Locale.getDefault().language): Boolean {
-    if (isAiTranslated) return true
-
     val syncedLines = synced
     if (!syncedLines.isNullOrEmpty()) {
         val nonBlankCount = syncedLines.count { it.line.isNotBlank() }
         if (nonBlankCount == 0) return false
         val translatedLines = syncedLines
-            .filter { it.line.isNotBlank() && !it.translation.isNullOrBlank() }
+            .filter {
+                it.line.isNotBlank() &&
+                    !it.translation.isNullOrBlank() &&
+                    !it.translation.trim().equals(it.line.trim(), ignoreCase = true)
+            }
             .mapNotNull { it.translation }
+        if (translatedLines.isEmpty()) return false
+        if (isAiTranslated) {
+            return matchesTargetLanguageScript(translatedLines, targetLanguageCode)
+        }
         val enoughLines = if (nonBlankCount <= 2) {
             translatedLines.size == nonBlankCount
         } else {
@@ -64,7 +70,15 @@ fun Lyrics.hasSubstantialTranslation(targetLanguageCode: String? = java.util.Loc
     if (!plainLines.isNullOrEmpty()) {
         val nonBlankCount = plainLines.count { it.isNotBlank() }
         if (nonBlankCount == 0) return false
-        val translatedLines = plainLines.filter { '\n' in it }.map { it.substringAfter('\n') }
+        val translatedLines = plainLines.filter { '\n' in it }.mapNotNull { entry ->
+            val orig = entry.substringBefore('\n').trim()
+            val extra = entry.substringAfter('\n').trim()
+            extra.takeIf { it.isNotEmpty() && !it.equals(orig, ignoreCase = true) }
+        }
+        if (translatedLines.isEmpty()) return false
+        if (isAiTranslated) {
+            return matchesTargetLanguageScript(translatedLines, targetLanguageCode)
+        }
         val enoughLines = if (nonBlankCount <= 2) {
             translatedLines.size == nonBlankCount
         } else {
@@ -76,8 +90,44 @@ fun Lyrics.hasSubstantialTranslation(targetLanguageCode: String? = java.util.Loc
     return false
 }
 
-private fun matchesTargetLanguageScript(samples: List<String>, rawLanguageCode: String?): Boolean {
-    val lang = rawLanguageCode?.trim()?.lowercase(java.util.Locale.ROOT)?.substringBefore('-').orEmpty()
+internal fun resolveTargetLanguageCode(rawLanguage: String?): String? {
+    val normalized = rawLanguage?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+    if (normalized.isEmpty()) return null
+    val token = normalized.substringBefore('-').substringBefore('_').trim()
+    if (token.length == 2 && token.all { it in 'a'..'z' }) {
+        return token
+    }
+    return when (normalized) {
+        "russian", "русский" -> "ru"
+        "ukrainian", "українська" -> "uk"
+        "belarusian", "беларуская" -> "be"
+        "bulgarian", "български" -> "bg"
+        "serbian", "српски" -> "sr"
+        "kazakh", "қазақ", "қазақша" -> "kk"
+        "kyrgyz", "кыргыз", "кыргызча" -> "ky"
+        "macedonian", "македонски" -> "mk"
+        "japanese", "日本語" -> "ja"
+        "chinese", "中文", "汉语", "漢語" -> "zh"
+        "korean", "한국어" -> "ko"
+        "arabic", "العربية" -> "ar"
+        "persian", "farsi", "فارسی" -> "fa"
+        "hindi", "हिन्दी" -> "hi"
+        "thai", "ไทย" -> "th"
+        "english" -> "en"
+        else -> token.takeIf { it.isNotEmpty() }
+    }
+}
+
+internal fun requiresNonLatinTargetScript(rawLanguageCode: String?): Boolean {
+    return when (resolveTargetLanguageCode(rawLanguageCode)) {
+        "ru", "uk", "be", "bg", "sr", "kk", "ky", "mk",
+        "ja", "zh", "ko", "ar", "fa", "hi", "th" -> true
+        else -> false
+    }
+}
+
+internal fun matchesTargetLanguageScript(samples: List<String>, rawLanguageCode: String?): Boolean {
+    val lang = resolveTargetLanguageCode(rawLanguageCode).orEmpty()
     val joined = samples.joinToString(" ")
     if (joined.isBlank()) return false
 

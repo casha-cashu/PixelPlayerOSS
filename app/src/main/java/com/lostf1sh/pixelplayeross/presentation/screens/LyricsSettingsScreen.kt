@@ -174,7 +174,7 @@ fun LyricsSettingsScreen(
         if (highlightPending && !highlightKey.isNullOrBlank()) {
             delay(200)
             val targetIndex = when (highlightKey) {
-                "item_gemini_lyrics_toggle", "item_gemini_api_key" -> 1
+                "item_gemini_api_key", "item_gemini_model" -> 1
                 "item_lyrics_source_priority", "item_lyrics_reset_imported" -> 2
                 else -> 0
             }
@@ -308,27 +308,6 @@ fun LyricsSettingsScreen(
                     title = stringResource(R.string.setcat_gemini_ai_lyrics_title)
                 ) {
                     val hasApiKey = !uiState.geminiApiKey.isNullOrBlank()
-                    SwitchSettingItem(
-                        title = stringResource(R.string.setcat_gemini_lyrics_toggle_title),
-                        subtitle = if (hasApiKey) {
-                            stringResource(R.string.setcat_gemini_lyrics_toggle_subtitle)
-                        } else {
-                            stringResource(R.string.setcat_gemini_lyrics_toggle_subtitle_requires_key)
-                        },
-                        checked = uiState.geminiLyricsEnabled,
-                        onCheckedChange = { enabled ->
-                            if (enabled && !hasApiKey) {
-                                showGeminiApiKeyDialog = true
-                            } else {
-                                settingsViewModel.setGeminiLyricsEnabled(enabled)
-                            }
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.AutoAwesome, null, tint = MaterialTheme.colorScheme.secondary)
-                        },
-                        modifier = Modifier.settingHighlight("item_gemini_lyrics_toggle", highlightKey)
-                    )
-
                     val keySubtitle = if (hasApiKey) {
                         val key = uiState.geminiApiKey.orEmpty()
                         val last4 = if (key.length > 4) key.takeLast(4) else key
@@ -528,11 +507,6 @@ fun LyricsSettingsScreen(
                     onClick = {
                         val trimmed = apiKeyText.trim()
                         settingsViewModel.setGeminiApiKey(trimmed.ifEmpty { null })
-                        if (trimmed.isEmpty()) {
-                            settingsViewModel.setGeminiLyricsEnabled(false)
-                        } else {
-                            settingsViewModel.setGeminiLyricsEnabled(true)
-                        }
                         showGeminiApiKeyDialog = false
                     }
                 ) {

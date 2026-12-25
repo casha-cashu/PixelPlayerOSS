@@ -154,4 +154,103 @@ class ExternalLyricsProvidersClientTest {
         assertThat(resolveLyricsProviderUri("Apple Music · Paxsenix")).isEqualTo("https://lyrics.paxsenix.org/")
         assertThat(resolveLyricsProviderUri("LRCMUX · musixmatch")).isEqualTo("https://lrcmux.dev/")
     }
+
+    @Test
+    fun `parsePaxsenixPayload ignores json null fields and parses background vocals without literal null`() {
+        val client = createClient()
+        val payload = """
+            {
+              "type": "Syllable",
+              "ttmlContent": null,
+              "elrc": null,
+              "lrc": null,
+              "plain": null,
+              "content": [
+                {
+                  "timestamp": 1000,
+                  "background": false,
+                  "text": [
+                    { "text": "Hello", "timestamp": 1000, "endtime": 1500, "part": false },
+                    { "text": "world", "timestamp": 1500, "endtime": 2000, "part": false }
+                  ],
+                  "backgroundText": [
+                    { "text": "(oh", "timestamp": 1200, "endtime": 1500, "part": false },
+                    { "text": "yeah)", "timestamp": 1500, "endtime": 1900, "part": false }
+                  ]
+                },
+                {
+                  "timestamp": 2500,
+                  "background": true,
+                  "text": [
+                    { "text": "(backing", "timestamp": 2500, "endtime": 2900, "part": false },
+                    { "text": "only)", "timestamp": 2900, "endtime": 3300, "part": false }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val response = client.parsePaxsenixPayload(payload, "Track", "Artist", "Album", 180.0)
+
+        assertThat(response).isNotNull()
+        assertThat(response!!.syncedLyrics).doesNotContain("null")
+        val parsed = LyricsUtils.parseLyrics(response.syncedLyrics)
+        assertThat(parsed.synced).hasSize(2)
+        assertThat(parsed.synced!![0].line).isEqualTo("Hello world")
+        assertThat(parsed.synced!![0].background?.text).isEqualTo("(oh yeah)")
+        assertThat(parsed.synced!![1].line).isEmpty()
+        assertThat(parsed.synced!![1].background?.text).isEqualTo("(backing only)")
+    }
+
+    @Test
+    fun `parseLrcmuxPayload and parsePaxsenixPayload avoid spaces before punctuation and between CJK`() {
+        val client = createClient()
+        val lrcmuxPayload = """
+            {
+              "track": { "title": "Song", "artist": "Artist", "duration": 180 },
+              "meta": { "instrumental": false, "level": "word", "source": { "name": "test" } },
+              "lines": [
+                {
+                  "start": 1000,
+                  "text": "Ay, 君の",
+                  "words": [
+                    { "text": "Ay", "start": 1000, "end": 1200 },
+                    { "text": ",", "start": 1200, "end": 1300 },
+                    { "text": "君", "start": 1300, "end": 1600 },
+                    { "text": "の", "start": 1600, "end": 1900 }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val paxsenixPayload = """
+            {
+              "type": "Syllable",
+              "ttmlContent": null,
+              "elrc": null,
+              "content": [
+                {
+                  "timestamp": 1000,
+                  "background": false,
+                  "text": [
+                    { "text": "Bang", "timestamp": 1000, "endtime": 1200, "part": false },
+                    { "text": "!", "timestamp": 1200, "endtime": 1300, "part": false },
+                    { "text": "君", "timestamp": 1300, "endtime": 1600, "part": false },
+                    { "text": "の", "timestamp": 1600, "endtime": 1900, "part": false }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val lrcmuxParsed = LyricsUtils.parseLyrics(
+            client.parseLrcmuxPayload(lrcmuxPayload, "Song", "Artist", "", 180)!!.syncedLyrics
+        )
+        val paxsenixParsed = LyricsUtils.parseLyrics(
+            client.parsePaxsenixPayload(paxsenixPayload, "Song", "Artist", "", 180.0)!!.syncedLyrics
+        )
+
+        assertThat(lrcmuxParsed.synced!!.single().line).isEqualTo("Ay, 君の")
+        assertThat(paxsenixParsed.synced!!.single().line).isEqualTo("Bang! 君の")
+    }
 }

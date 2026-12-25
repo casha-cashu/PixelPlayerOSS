@@ -325,8 +325,24 @@ internal fun SyncedWordFlow(
                 index < activeClusterIndex -> LyricWordPhase.Completed
                 else -> LyricWordPhase.Active
             }
-            val spaceStartDp = if (hasTightUnspacedClusters && cluster.hasLeadingSpace) 3.dp else 0.dp
-            val spaceEndDp = if (hasTightUnspacedClusters && clusters.getOrNull(index + 1)?.hasLeadingSpace == true) 2.dp else 0.dp
+            val prevCluster = clusters.getOrNull(index - 1)
+            val nextCluster = clusters.getOrNull(index + 1)
+            val prevEndsWithOpening = prevCluster?.text?.lastOrNull()?.isOpeningPunctuation() == true
+            val startsWithClosing = cluster.text.firstOrNull()?.isClosingOrTrailingPunctuation() == true
+            val nextStartsWithClosing = nextCluster?.text?.firstOrNull()?.isClosingOrTrailingPunctuation() == true
+            val endsWithOpening = cluster.text.lastOrNull()?.isOpeningPunctuation() == true
+            val spaceStartDp = if (
+                hasTightUnspacedClusters &&
+                cluster.hasLeadingSpace &&
+                !prevEndsWithOpening &&
+                !startsWithClosing
+            ) 3.dp else 0.dp
+            val spaceEndDp = if (
+                hasTightUnspacedClusters &&
+                nextCluster?.hasLeadingSpace == true &&
+                !endsWithOpening &&
+                !nextStartsWithClosing
+            ) 2.dp else 0.dp
             key(index) {
                 LyricWordCluster(
                     index = index,
@@ -430,29 +446,42 @@ private fun LyricWordCluster(
                 motionEnabled = true
             )
             if (isActive) {
-                scaleX = activeScale
-                scaleY = activeScale
-                translationY = -maxLiftPx * activeSwell
+                val appliedScale = if (hasTightUnspacedClusters) {
+                    lerp(1f, activeScale, 0.55f)
+                } else {
+                    activeScale
+                }
+                scaleX = appliedScale
+                scaleY = appliedScale
+                translationY = if (hasTightUnspacedClusters) {
+                    -maxLiftPx * 0.55f * activeSwell
+                } else {
+                    -maxLiftPx * activeSwell
+                }
             }
-            val myY = clusterRowY.getOrElse(index) { Int.MIN_VALUE }
-            val activeY = clusterRowY.getOrElse(activeClusterIndex) { Int.MIN_VALUE }
-            val rowThreshold = (clusterHeightsPx.getOrElse(activeClusterIndex) { 24 }.coerceAtLeast(24)) / 2
-            val sameRow = myY != Int.MIN_VALUE && activeY != Int.MIN_VALUE && abs(myY - activeY) <= rowThreshold
-            if (sameRow && activeScale > 1.0001f) {
-                val leftY = if (activeClusterIndex > 0) clusterRowY[activeClusterIndex - 1] else Int.MIN_VALUE
-                val rightY = if (activeClusterIndex + 1 < clusterCount) clusterRowY[activeClusterIndex + 1] else Int.MIN_VALUE
-                val hasLeft = activeClusterIndex > 0 && leftY != Int.MIN_VALUE && abs(leftY - activeY) <= rowThreshold
-                val hasRight = activeClusterIndex + 1 < clusterCount && rightY != Int.MIN_VALUE && abs(rightY - activeY) <= rowThreshold
-                translationX = resolveClusterHorizontalShiftPx(
-                    index = index,
-                    activeIndex = activeClusterIndex,
-                    activeWidthPx = clusterWidthsPx.getOrElse(activeClusterIndex) { 0 },
-                    activeScale = activeScale,
-                    safeHalfGapPx = safeHalfGapPx,
-                    lyricsAlignment = lyricsAlignment,
-                    hasLeftNeighborOnRow = hasLeft,
-                    hasRightNeighborOnRow = hasRight
-                )
+            if (!hasTightUnspacedClusters) {
+                val myY = clusterRowY.getOrElse(index) { Int.MIN_VALUE }
+                val activeY = clusterRowY.getOrElse(activeClusterIndex) { Int.MIN_VALUE }
+                val rowThreshold = (clusterHeightsPx.getOrElse(activeClusterIndex) { 24 }.coerceAtLeast(24)) / 2
+                val sameRow = myY != Int.MIN_VALUE && activeY != Int.MIN_VALUE && abs(myY - activeY) <= rowThreshold
+                if (sameRow && activeScale > 1.0001f) {
+                    val leftY = if (activeClusterIndex > 0) clusterRowY[activeClusterIndex - 1] else Int.MIN_VALUE
+                    val rightY = if (activeClusterIndex + 1 < clusterCount) clusterRowY[activeClusterIndex + 1] else Int.MIN_VALUE
+                    val hasLeft = activeClusterIndex > 0 && leftY != Int.MIN_VALUE && abs(leftY - activeY) <= rowThreshold
+                    val hasRight = activeClusterIndex + 1 < clusterCount && rightY != Int.MIN_VALUE && abs(rightY - activeY) <= rowThreshold
+                    translationX = resolveClusterHorizontalShiftPx(
+                        index = index,
+                        activeIndex = activeClusterIndex,
+                        activeWidthPx = clusterWidthsPx.getOrElse(activeClusterIndex) { 0 },
+                        activeScale = activeScale,
+                        safeHalfGapPx = safeHalfGapPx,
+                        lyricsAlignment = lyricsAlignment,
+                        hasLeftNeighborOnRow = hasLeft,
+                        hasRightNeighborOnRow = hasRight
+                    )
+                }
+            } else {
+                translationX = 0f
             }
         }
     } else {

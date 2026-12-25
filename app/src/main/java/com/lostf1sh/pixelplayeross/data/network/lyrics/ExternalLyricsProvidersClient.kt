@@ -7,15 +7,23 @@ import com.lostf1sh.pixelplayeross.data.model.Song
 import com.lostf1sh.pixelplayeross.di.FastOkHttpClient
 import com.lostf1sh.pixelplayeross.utils.TtmlLyricsParser
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
@@ -26,6 +34,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 
 /**
@@ -57,7 +67,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
         private const val MAX_DURATION_DIFF_SEC = 5.0
         private const val MAX_APPLE_CANDIDATES = 2
         private const val AUTO_PROVIDER_BATCH_TIMEOUT_MS = 1_800L
-        private const val PICKER_PROVIDER_BATCH_TIMEOUT_MS = 3_800L
+        private const val PICKER_PROVIDER_BATCH_TIMEOUT_MS = 4_500L
         private const val SYNCED_HEDGE_WAIT_MS = 450L
 
         const val PROVIDER_ID_LRCLIB = "lrclib"
@@ -82,23 +92,33 @@ class ExternalLyricsProvidersClient @Inject constructor(
             RegexOption.IGNORE_CASE
         )
         private val PARENTHESES_REGEX = Regex("""\s*[(\[][^)\]]*[)\]]""")
-        private val APPLE_SCRIPT_REGEX = Regex("""/assets/index~[^/"']+\.js""")
+        private val APPLE_SCRIPT_REGEX = Regex("""/assets/index[^/"']+\.js""")
         private val JWT_REGEX = Regex("""eyJ[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+\.[A-Za-z0-9_=-]+""")
     }
 
     private val client: OkHttpClient by lazy {
         okHttpClient.newBuilder()
-            .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .callTimeout(3_500, TimeUnit.MILLISECONDS)
+            .connectTimeout(2_500, TimeUnit.MILLISECONDS)
+            .readTimeout(3_500, TimeUnit.MILLISECONDS)
+            .callTimeout(4_500, TimeUnit.MILLISECONDS)
             .build()
     }
+
+    private val tokenClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var cachedAppleToken: String? = null
     @Volatile
     private var appleTokenWarmupStarted: Boolean = false
-    private val appleTokenLock = Any()
+    private val appleTokenMutex = Mutex()
 
     internal data class CleanQuery(
         val title: String,
@@ -142,7 +162,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
         fastAutoMode: Boolean,
         enabledProviderIds: Set<String>
     ): List<LrcLibResponse> = coroutineScope {
-        val allFetchers: List<Triple<String, String, () -> LrcLibResponse?>> = listOf(
+        val allFetchers: List<Triple<String, String, suspend () -> LrcLibResponse?>> = listOf(
             Triple(PROVIDER_ID_BETTER_LYRICS, "Better Lyrics") { fetchBetterLyrics(query) },
             Triple(PROVIDER_ID_LYRICS_PLUS, "LyricsPlus") { fetchLyricsPlus(query) },
             Triple(PROVIDER_ID_BINIMUM, "Binimum") { fetchBinimum(query) },
@@ -193,9 +213,11 @@ class ExternalLyricsProvidersClient @Inject constructor(
         collected
     }
 
-    private inline fun safeFetch(provider: String, block: () -> LrcLibResponse?): LrcLibResponse? {
+    private suspend inline fun safeFetch(provider: String, block: suspend () -> LrcLibResponse?): LrcLibResponse? {
         return try {
             block()
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+            throw cancellation
         } catch (e: Exception) {
             Timber.tag(TAG).d("Provider $provider skipped: ${e.message}")
             null
@@ -236,7 +258,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
 
     // region Providers
 
-    private fun fetchBetterLyrics(query: CleanQuery): LrcLibResponse? {
+    private suspend fun fetchBetterLyrics(query: CleanQuery): LrcLibResponse? {
         if (query.artist.isBlank()) return null
         val url = Uri.parse(BETTER_LYRICS_URL).buildUpon()
             .appendQueryParameter("s", query.title)
@@ -249,7 +271,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
             .toString()
 
         val body = httpGetText(url, accept = "application/json") ?: return null
-        val ttml = JSONObject(body).optString("ttml").takeIf { it.isNotBlank() } ?: return null
+        val ttml = JSONObject(body).optNonNullString("ttml") ?: return null
         val enhancedLrc = TtmlLyricsParser.parseToEnhancedLrc(ttml) ?: return null
         return buildSyncedResponse(
             provider = "Better Lyrics",
@@ -261,7 +283,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
         )
     }
 
-    private fun fetchBinimum(query: CleanQuery): LrcLibResponse? {
+    private suspend fun fetchBinimum(query: CleanQuery): LrcLibResponse? {
         if (query.artist.isBlank()) return null
         val url = Uri.parse(BINIMUM_URL).buildUpon()
             .appendQueryParameter("track", query.title)
@@ -284,13 +306,13 @@ class ExternalLyricsProvidersClient @Inject constructor(
 
         for (i in 0 until results.length()) {
             val item = results.optJSONObject(i) ?: continue
-            val lyricsUrl = item.optString("lyricsUrl").takeIf { it.startsWith("https://") } ?: continue
-            val trackName = item.optString("track_name")
-            val artistName = item.optString("artist_name")
+            val lyricsUrl = item.optNonNullString("lyricsUrl")?.takeIf { it.startsWith("https://") } ?: continue
+            val trackName = item.optNonNullString("track_name").orEmpty()
+            val artistName = item.optNonNullString("artist_name").orEmpty()
             val duration = item.optInt("duration", 0)
             if (!isSameTrack(query, trackName, artistName, duration)) continue
 
-            val timing = item.optString("timing_type")
+            val timing = item.optNonNullString("timing_type").orEmpty()
             if (wordUrl == null && timing.equals("word", ignoreCase = true)) {
                 wordUrl = lyricsUrl
                 matchedTitle = trackName.ifBlank { query.title }
@@ -328,7 +350,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
     ): LrcLibResponse? {
         val obj = JSONObject(body)
         val rows = obj.optJSONArray("lyrics") ?: return null
-        val type = obj.optString("type")
+        val type = obj.optNonNullString("type").orEmpty()
         val isWord = type.equals("Word", ignoreCase = true)
         if (!isWord && !type.equals("Line", ignoreCase = true)) return null
 
@@ -347,7 +369,8 @@ class ExternalLyricsProvidersClient @Inject constructor(
                 if (syllables != null) {
                     for (j in 0 until syllables.length()) {
                         val syl = syllables.optJSONObject(j) ?: continue
-                        val text = syl.optString("text")
+                        if (syl.isNull("text")) continue
+                        val text = syl.optString("text", "")
                         if (text.isEmpty()) continue
                         val startMs = syl.optLong("time", lineTimeMs.toLong()).coerceAtLeast(0L).toInt()
                         val duration = syl.optLong("duration", 0L).coerceAtLeast(0L).toInt()
@@ -378,11 +401,11 @@ class ExternalLyricsProvidersClient @Inject constructor(
                         lrcLines.add("[bg:$bgText]")
                     }
                 } else {
-                    val plainRow = row.optString("text").trim()
+                    val plainRow = row.optNonNullString("text")?.trim().orEmpty()
                     if (plainRow.isNotEmpty()) lrcLines.add(timestamp + plainRow)
                 }
             } else {
-                val lineText = row.optString("text").trim()
+                val lineText = row.optNonNullString("text")?.trim().orEmpty()
                 if (lineText.isNotEmpty()) {
                     lrcLines.add(timestamp + lineText)
                 }
@@ -404,13 +427,13 @@ class ExternalLyricsProvidersClient @Inject constructor(
         for (k in fromIndex until syllables.length()) {
             val item = syllables.optJSONObject(k) ?: continue
             if (item.optBoolean("isBackground", false) != matchBackground) continue
-            if (item.optString("text").isEmpty()) continue
+            if (item.isNull("text") || item.optString("text", "").isEmpty()) continue
             return item.optLong("time", -1L).takeIf { it >= 0L }?.toInt()
         }
         return null
     }
 
-    private fun fetchLyricsPlus(query: CleanQuery): LrcLibResponse? {
+    private suspend fun fetchLyricsPlus(query: CleanQuery): LrcLibResponse? {
         if (query.artist.isBlank()) return null
         val url = Uri.parse(LYRICS_PLUS_URL).buildUpon()
             .appendQueryParameter("title", query.title)
@@ -455,18 +478,18 @@ class ExternalLyricsProvidersClient @Inject constructor(
         val lines = obj.optJSONArray("lines") ?: return null
         if (lines.length() == 0) return null
 
-        val sourceName = meta?.optJSONObject("source")?.optString("name")?.takeIf { it.isNotBlank() }
+        val sourceName = meta?.optJSONObject("source")?.optNonNullString("name")
         val provider = if (sourceName != null) "LRCMUX · $sourceName" else "LRCMUX"
-        val resolvedTitle = track?.optString("title")?.takeIf { it.isNotBlank() } ?: fallbackTitle
-        val resolvedArtist = track?.optString("artist")?.takeIf { it.isNotBlank() } ?: fallbackArtist
+        val resolvedTitle = track?.optNonNullString("title") ?: fallbackTitle
+        val resolvedArtist = track?.optNonNullString("artist") ?: fallbackArtist
         val resolvedDuration = if (trackDuration > 0) trackDuration.toDouble() else fallbackDurationSec.toDouble()
 
-        val isSynced = meta == null || !meta.optString("level").equals("none", ignoreCase = true)
+        val isSynced = meta == null || !meta.optNonNullString("level").equals("none", ignoreCase = true)
         if (!isSynced) {
             val plain = buildString {
                 for (i in 0 until lines.length()) {
                     val line = lines.optJSONObject(i) ?: continue
-                    val text = line.optString("text", "").trim()
+                    val text = line.optNonNullString("text")?.trim().orEmpty()
                     if (text.isNotEmpty()) {
                         if (isNotEmpty()) append('\n')
                         append(text)
@@ -491,27 +514,31 @@ class ExternalLyricsProvidersClient @Inject constructor(
             val timestamp = "[${formatLrcTimestamp(startMs)}]"
             val words = line.optJSONArray("words")
             if (words == null || words.length() == 0) {
-                val text = line.optString("text", "").trim()
+                val text = line.optNonNullString("text")?.trim().orEmpty()
                 syncedLines.add(timestamp + text)
             } else {
                 val wordBuilder = StringBuilder()
+                var prevWordText: String? = null
                 for (j in 0 until words.length()) {
                     val word = words.optJSONObject(j) ?: continue
-                    val wordText = word.optString("text", "")
-                    if (wordText.isEmpty()) continue
+                    if (word.isNull("text")) continue
+                    val rawWordText = word.optString("text", "")
+                    val trimmed = rawWordText.trim()
+                    if (trimmed.isEmpty()) continue
                     val wStart = word.optLong("start", startMs.toLong()).coerceAtLeast(0L).toInt()
                     val wEnd = word.optLong("end", 0L).coerceAtLeast(0L).toInt()
                     val nextWStart = words.optJSONObject(j + 1)?.optLong("start", -1L)?.takeIf { it >= 0L }?.toInt()
 
-                    if (j > 0 && !wordText.first().isWhitespace() && wordBuilder.lastOrNull()?.isWhitespace() != true) {
+                    if (prevWordText != null && shouldInsertSpaceBetweenTokens(prevWordText, trimmed)) {
                         wordBuilder.append(' ')
                     }
-                    wordBuilder.append('<').append(formatLrcTimestamp(wStart)).append('>').append(wordText.trim())
+                    wordBuilder.append('<').append(formatLrcTimestamp(wStart)).append('>').append(trimmed)
                     if (wEnd > wStart && (nextWStart == null || nextWStart > wEnd)) {
                         wordBuilder.append('<').append(formatLrcTimestamp(wEnd)).append('>')
                     }
+                    prevWordText = trimmed
                 }
-                val content = wordBuilder.toString().ifEmpty { line.optString("text", "").trim() }
+                val content = wordBuilder.toString().ifEmpty { line.optNonNullString("text")?.trim().orEmpty() }
                 syncedLines.add(timestamp + content)
             }
         }
@@ -527,7 +554,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
         )
     }
 
-    private fun fetchLrcmux(query: CleanQuery): LrcLibResponse? {
+    private suspend fun fetchLrcmux(query: CleanQuery): LrcLibResponse? {
         val url = Uri.parse(LRCMUX_URL).buildUpon()
             .appendQueryParameter("title", query.title)
             .appendQueryParameter("level", "word")
@@ -550,7 +577,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
         )
     }
 
-    private fun fetchPaxsenix(query: CleanQuery, allowHeavyTokenFetch: Boolean = true): LrcLibResponse? {
+    private suspend fun fetchPaxsenix(query: CleanQuery, allowHeavyTokenFetch: Boolean = true): LrcLibResponse? {
         if (query.artist.isBlank()) return null
         val searchTerm = "${query.title.replace(PARENTHESES_REGEX, "")} ${query.artist}".trim()
         val songs = searchAppleCatalog(searchTerm, allowHeavyTokenFetch = allowHeavyTokenFetch) ?: return null
@@ -561,13 +588,13 @@ class ExternalLyricsProvidersClient @Inject constructor(
             if (tried >= MAX_APPLE_CANDIDATES) break
             val song = songs.optJSONObject(i) ?: continue
             val attrs = song.optJSONObject("attributes") ?: continue
-            val trackName = attrs.optString("name")
-            val artistName = attrs.optString("artistName")
+            val trackName = attrs.optNonNullString("name").orEmpty()
+            val artistName = attrs.optNonNullString("artistName").orEmpty()
             val durationSec = (attrs.optLong("durationInMillis", 0L) / 1000L).toInt()
             if (!isSameTrack(query, trackName, artistName, durationSec)) continue
 
             tried++
-            val appleId = song.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val appleId = song.optNonNullString("id") ?: continue
             val lyricsUrl = Uri.parse(PAXSENIX_URL).buildUpon()
                 .appendQueryParameter("id", appleId)
                 .build()
@@ -577,7 +604,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
                 body = body,
                 title = trackName.ifBlank { query.title },
                 artist = artistName.ifBlank { query.artist },
-                album = attrs.optString("albumName").ifBlank { query.album },
+                album = attrs.optNonNullString("albumName") ?: query.album,
                 durationSec = if (durationSec > 0) durationSec.toDouble() else query.durationSec.toDouble()
             ) ?: continue
 
@@ -601,48 +628,45 @@ class ExternalLyricsProvidersClient @Inject constructor(
         val obj = JSONObject(body)
         val provider = "Apple Music · Paxsenix"
 
-        val ttml = obj.optString("ttmlContent").takeIf { it.isNotBlank() }
+        val ttml = obj.optNonNullString("ttmlContent")
         if (ttml != null) {
             TtmlLyricsParser.parseToEnhancedLrc(ttml)?.let { enhancedLrc ->
                 return buildSyncedResponse(provider, title, artist, album, durationSec, enhancedLrc)
             }
         }
 
-        val elrc = obj.optString("elrc").takeIf { it.isNotBlank() }
+        val elrc = obj.optNonNullString("elrc")
         if (elrc != null) {
             return buildSyncedResponse(provider, title, artist, album, durationSec, elrc)
         }
 
         val content = obj.optJSONArray("content")
-        if (obj.optString("type").equals("Syllable", ignoreCase = true) && content != null) {
+        if (obj.optNonNullString("type").equals("Syllable", ignoreCase = true) && content != null) {
             val lrcLines = mutableListOf<String>()
             for (i in 0 until content.length()) {
                 val line = content.optJSONObject(i) ?: continue
-                if (line.optBoolean("background", false)) continue
-                val parts = line.optJSONArray("text") ?: continue
                 val lineTimeMs = line.optLong("timestamp", 0L).coerceAtLeast(0L).toInt()
-                val lineBuilder = StringBuilder()
+                val isBgLine = line.optBoolean("background", false)
+                val mainFormatted = line.optJSONArray("text")
+                    ?.let { formatPaxsenixParts(it, lineTimeMs) }
+                    .orEmpty()
+                val bgFormatted = line.optJSONArray("backgroundText")
+                    ?.let { formatPaxsenixParts(it, lineTimeMs) }
+                    .orEmpty()
 
-                for (j in 0 until parts.length()) {
-                    val part = parts.optJSONObject(j) ?: continue
-                    val wordText = part.optString("text")
-                    if (wordText.isEmpty()) continue
-                    val startMs = part.optLong("timestamp", lineTimeMs.toLong()).coerceAtLeast(0L).toInt()
-                    val endMs = part.optLong("endtime", 0L).coerceAtLeast(0L).toInt()
-                    val nextPart = parts.optJSONObject(j + 1)
-                    val nextStartMs = nextPart?.optLong("timestamp", -1L)?.takeIf { it >= 0L }?.toInt()
-
-                    lineBuilder.append('<').append(formatLrcTimestamp(startMs)).append('>').append(wordText)
-                    if (endMs > startMs && (nextStartMs == null || nextStartMs > endMs)) {
-                        lineBuilder.append('<').append(formatLrcTimestamp(endMs)).append('>')
+                if (isBgLine) {
+                    if (mainFormatted.isNotEmpty()) {
+                        lrcLines.add("[${formatLrcTimestamp(lineTimeMs)}]")
+                        lrcLines.add("[bg:$mainFormatted]")
                     }
-                    if (!part.optBoolean("part", false) && j < parts.length() - 1 && !wordText.endsWith(' ')) {
-                        lineBuilder.append(' ')
-                    }
+                    continue
                 }
-                val bodyText = lineBuilder.toString().trim()
-                if (bodyText.isNotEmpty()) {
-                    lrcLines.add("[${formatLrcTimestamp(lineTimeMs)}]$bodyText")
+
+                if (mainFormatted.isNotEmpty() || bgFormatted.isNotEmpty()) {
+                    lrcLines.add("[${formatLrcTimestamp(lineTimeMs)}]$mainFormatted")
+                    if (bgFormatted.isNotEmpty()) {
+                        lrcLines.add("[bg:$bgFormatted]")
+                    }
                 }
             }
             if (lrcLines.isNotEmpty()) {
@@ -650,18 +674,51 @@ class ExternalLyricsProvidersClient @Inject constructor(
             }
         }
 
-        val plain = obj.optString("plain").takeIf { it.isNotBlank() }
+        val lrc = obj.optNonNullString("lrc")
+        if (lrc != null) {
+            return buildSyncedResponse(provider, title, artist, album, durationSec, lrc)
+        }
+
+        val plain = obj.optNonNullString("plain")
         if (plain != null) {
             return buildPlainResponse(provider, title, artist, album, durationSec, plain)
         }
         return null
     }
 
+    private fun formatPaxsenixParts(parts: JSONArray, fallbackLineTimeMs: Int): String {
+        val builder = StringBuilder()
+        var prevText: String? = null
+        var prevIsPart = false
+
+        for (j in 0 until parts.length()) {
+            val part = parts.optJSONObject(j) ?: continue
+            if (part.isNull("text")) continue
+            val wordText = part.optString("text", "")
+            if (wordText.isEmpty()) continue
+            val startMs = part.optLong("timestamp", fallbackLineTimeMs.toLong()).coerceAtLeast(0L).toInt()
+            val endMs = part.optLong("endtime", 0L).coerceAtLeast(0L).toInt()
+            val nextPart = parts.optJSONObject(j + 1)
+            val nextStartMs = nextPart?.optLong("timestamp", -1L)?.takeIf { it >= 0L }?.toInt()
+
+            if (prevText != null && !prevIsPart && shouldInsertSpaceBetweenTokens(prevText, wordText)) {
+                builder.append(' ')
+            }
+            builder.append('<').append(formatLrcTimestamp(startMs)).append('>').append(wordText)
+            if (endMs > startMs && (nextStartMs == null || nextStartMs > endMs)) {
+                builder.append('<').append(formatLrcTimestamp(endMs)).append('>')
+            }
+            prevText = wordText
+            prevIsPart = part.optBoolean("part", false)
+        }
+        return builder.toString().trim()
+    }
+
     // endregion
 
     // region Apple Music Token & HTTP helpers
 
-    private fun searchAppleCatalog(term: String, allowHeavyTokenFetch: Boolean = true): JSONArray? {
+    private suspend fun searchAppleCatalog(term: String, allowHeavyTokenFetch: Boolean = true): JSONArray? {
         val url = Uri.parse(APPLE_SEARCH_URL).buildUpon()
             .appendQueryParameter("term", term)
             .appendQueryParameter("types", "songs")
@@ -696,22 +753,22 @@ class ExternalLyricsProvidersClient @Inject constructor(
             ?.optJSONArray("data")
     }
 
-    private fun getAppleToken(forceRefresh: Boolean, allowNetworkFetch: Boolean = true): String? {
+    private suspend fun getAppleToken(forceRefresh: Boolean, allowNetworkFetch: Boolean = true): String? {
         val existing = cachedAppleToken
         if (!forceRefresh && existing != null) return existing
 
-        synchronized(appleTokenLock) {
+        return appleTokenMutex.withLock {
             if (forceRefresh && existing != null && existing != cachedAppleToken) {
-                return cachedAppleToken
+                return@withLock cachedAppleToken
             }
             val tokenFile = File(context.cacheDir, "lyrics_apple_token")
             if (!forceRefresh) {
-                cachedAppleToken?.let { return it }
+                cachedAppleToken?.let { return@withLock it }
                 if (tokenFile.exists()) {
                     val saved = runCatching { tokenFile.readText().trim() }.getOrNull()
                     if (!saved.isNullOrEmpty()) {
                         cachedAppleToken = saved
-                        return saved
+                        return@withLock saved
                     }
                 }
             }
@@ -719,62 +776,130 @@ class ExternalLyricsProvidersClient @Inject constructor(
             if (!allowNetworkFetch) {
                 if (!appleTokenWarmupStarted) {
                     appleTokenWarmupStarted = true
-                    Thread { runCatching { getAppleToken(forceRefresh = false, allowNetworkFetch = true) } }.start()
+                    warmupScope.launch {
+                        runCatching { getAppleToken(forceRefresh = false, allowNetworkFetch = true) }
+                    }
                 }
-                return null
+                return@withLock null
             }
 
-            val html = httpGetText(APPLE_WEB_URL, accept = "text/html", userAgent = BROWSER_USER_AGENT) ?: return null
-            val scriptPath = APPLE_SCRIPT_REGEX.find(html)?.value ?: return null
+            val html = httpGetText(
+                APPLE_WEB_URL,
+                accept = "text/html",
+                userAgent = BROWSER_USER_AGENT,
+                httpClient = tokenClient
+            ) ?: return@withLock null
+            val scriptPath = APPLE_SCRIPT_REGEX.find(html)?.value ?: return@withLock null
             val jsCode = httpGetText(
                 APPLE_WEB_URL + scriptPath,
                 accept = "*/*",
                 userAgent = BROWSER_USER_AGENT,
-                maxBytes = MAX_SCRIPT_BYTES
-            ) ?: return null
-            val jwt = JWT_REGEX.find(jsCode)?.value ?: return null
+                maxBytes = MAX_SCRIPT_BYTES,
+                httpClient = tokenClient
+            ) ?: return@withLock null
+            val jwt = JWT_REGEX.find(jsCode)?.value ?: return@withLock null
             cachedAppleToken = jwt
             runCatching { tokenFile.writeText(jwt) }
-            return jwt
+            jwt
         }
     }
 
-    private fun httpGetTextOrNullOnUnauthorized(
+    private suspend fun httpGetTextOrNullOnUnauthorized(
         url: String,
         accept: String,
         userAgent: String,
         extraHeaders: Array<Pair<String, String>>
-    ): String? {
-        val builder = Request.Builder()
-            .url(url)
-            .header("User-Agent", userAgent)
-            .header("Accept", accept)
-        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
-        client.newCall(builder.build()).execute().use { response ->
-            if (response.code == 401 || response.code == 404) return null
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
-            return readBoundedBody(response.body, MAX_BODY_BYTES)
-        }
-    }
+    ): String? = httpGetText(
+        url = url,
+        accept = accept,
+        userAgent = userAgent,
+        extraHeaders = extraHeaders
+    )
 
-    private fun httpGetText(
+    private suspend fun httpGetText(
         url: String,
         accept: String,
         userAgent: String = APP_USER_AGENT,
         extraHeaders: Array<Pair<String, String>> = emptyArray(),
-        maxBytes: Int = MAX_BODY_BYTES
+        maxBytes: Int = MAX_BODY_BYTES,
+        httpClient: OkHttpClient = client
     ): String? {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .header("Accept", accept)
         extraHeaders.forEach { (k, v) -> builder.header(k, v) }
-        client.newCall(builder.build()).execute().use { response ->
-            if (response.code == 404) return null
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
-            return readBoundedBody(response.body, maxBytes)
+        val call = httpClient.newCall(builder.build())
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { res ->
+                            if (res.code == 401 || res.code == 403 || res.code == 404 || res.code == 429) {
+                                if (continuation.isActive) continuation.resume(null)
+                                return
+                            }
+                            if (!res.isSuccessful) {
+                                throw IOException("HTTP ${res.code} for $url")
+                            }
+                            val text = readBoundedBody(res.body, maxBytes)
+                            if (continuation.isActive) continuation.resume(text)
+                        }
+                    } catch (e: Exception) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(e)
+                        }
+                    }
+                }
+            })
         }
     }
+
+    private fun JSONObject.optNonNullString(key: String): String? {
+        if (isNull(key)) return null
+        val value = optString(key, "")
+        if (value.isBlank() || value.equals("null", ignoreCase = true)) return null
+        return value
+    }
+
+    internal fun shouldInsertSpaceBetweenTokens(prevText: String, nextText: String): Boolean {
+        if (prevText.isEmpty() || nextText.isEmpty()) return false
+        val prevLast = prevText.last()
+        val nextFirst = nextText.first()
+        if (prevLast.isWhitespace() || nextFirst.isWhitespace()) return false
+        if (isClosingOrTrailingPunctuation(nextFirst)) return false
+        if (isOpeningPunctuation(prevLast)) return false
+        if (isCjkChar(prevLast) && isCjkChar(nextFirst)) return false
+        return true
+    }
+
+    private fun isCjkChar(ch: Char): Boolean {
+        val block = Character.UnicodeBlock.of(ch)
+        return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+            block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+            block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_B ||
+            block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS ||
+            block == Character.UnicodeBlock.HIRAGANA ||
+            block == Character.UnicodeBlock.KATAKANA ||
+            block == Character.UnicodeBlock.KATAKANA_PHONETIC_EXTENSIONS ||
+            block == Character.UnicodeBlock.HANGUL_SYLLABLES ||
+            block == Character.UnicodeBlock.HANGUL_JAMO ||
+            block == Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION ||
+            block == Character.UnicodeBlock.HALFWIDTH_AND_FULLWIDTH_FORMS
+    }
+
+    private fun isClosingOrTrailingPunctuation(ch: Char): Boolean =
+        ch in ".,!?;:)]}»”’、。！？；：・…〜～—–-%"
+
+    private fun isOpeningPunctuation(ch: Char): Boolean =
+        ch in "([{«“‘「『（【《〈"
 
     private fun readBoundedBody(body: okhttp3.ResponseBody, maxBytes: Int): String? {
         val contentLength = body.contentLength()

@@ -46,6 +46,18 @@ class PlayerViewModelHydrationTest {
         assertThat(parsedLyrics.synced!!.first().line).isEqualTo("Line one")
     }
 
+    @Test
+    fun isAudioMimeCompatibleWithSong_rejectsCrossFormatMismatch() {
+        val flacSong = testSong(path = "/music/track.flac").copy(mimeType = "audio/flac")
+        val mp3Song = testSong(path = "/music/track.mp3").copy(mimeType = "audio/mpeg")
+
+        assertThat(isAudioMimeCompatibleWithSong("audio/mpeg", flacSong)).isFalse()
+        assertThat(isAudioMimeCompatibleWithSong("audio/flac", flacSong)).isTrue()
+        assertThat(isAudioMimeCompatibleWithSong("audio/flac", mp3Song)).isFalse()
+        assertThat(isAudioMimeCompatibleWithSong("audio/mpeg", mp3Song)).isTrue()
+        assertThat(isAudioMimeCompatibleWithSong(null, flacSong)).isFalse()
+    }
+
     private fun testSong(
         path: String = "/music/original.mp3",
         contentUriString: String = "content://media/external/audio/media/42",

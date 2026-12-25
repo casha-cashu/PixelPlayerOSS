@@ -176,7 +176,9 @@ fun EmbeddedLyricsPane(
     val hasAnyLyrics = hasSyncedLyrics || hasPlainLyrics
 
     val hasTranslatedLyrics = remember(lyrics) {
-        lyrics?.synced?.any { !it.translation.isNullOrBlank() } == true ||
+        lyrics?.synced?.any {
+            !it.translation.isNullOrBlank() || !it.background?.translation.isNullOrBlank()
+        } == true ||
             lyrics?.plain?.any { '\n' in it } == true
     }
 

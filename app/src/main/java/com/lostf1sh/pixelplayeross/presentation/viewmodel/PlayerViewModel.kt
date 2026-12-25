@@ -2536,12 +2536,18 @@ class PlayerViewModel @Inject constructor(
 
     private fun refreshPlaybackAudioMetadata(player: Player, tracks: Tracks = player.currentTracks) {
         runCatching {
+            val state = player.playbackState
+            if (state == Player.STATE_BUFFERING || state == Player.STATE_IDLE) {
+                return@runCatching
+            }
+
             val mediaId = player.currentMediaItem?.mediaId
             if (mediaId == null) {
                 resetPlaybackAudioMetadata()
                 return@runCatching
             }
 
+            val currentSong = playbackStateHolder.stablePlayerState.value.currentSong?.takeIf { it.id == mediaId }
             val selectedAudioFormat = tracks.groups
                 .asSequence()
                 .filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -2553,18 +2559,35 @@ class PlayerViewModel @Inject constructor(
                 }
                 .firstOrNull()
 
+            val rawReportedMime = selectedAudioFormat?.sampleMimeType ?: selectedAudioFormat?.containerMimeType
+            val compatibleFormat = selectedAudioFormat?.takeIf {
+                isAudioMimeCompatibleWithSong(rawReportedMime, currentSong)
+            }
             val current = _playbackAudioMetadata.value.takeIf { it.mediaId == mediaId }
+            val newMime = compatibleFormat?.sampleMimeType
+                ?: compatibleFormat?.containerMimeType
+                ?: current?.mimeType?.takeIf { isAudioMimeCompatibleWithSong(it, currentSong) }
+            val mimeChanged = current?.mimeType != null && newMime != null && !current.mimeType.equals(newMime, ignoreCase = true)
+            val canInheritCurrent = current != null && !mimeChanged && isAudioMimeCompatibleWithSong(current.mimeType, currentSong)
+
+            val isFlac = newMime?.contains("flac", ignoreCase = true) == true ||
+                currentSong?.mimeType?.contains("flac", ignoreCase = true) == true ||
+                currentSong?.path?.endsWith(".flac", ignoreCase = true) == true
+
+            val resolvedBitrate = compatibleFormat?.bitrate?.takeIf { it > 0 }
+                ?: (if (canInheritCurrent) current?.bitrate else null)
+                ?: (if (isFlac) currentSong?.bitrate?.takeIf { it > 0 } else null)
+
             val metadata = PlaybackAudioMetadata(
                 mediaId = mediaId,
-                mimeType = selectedAudioFormat?.sampleMimeType
-                    ?: selectedAudioFormat?.containerMimeType
-                    ?: current?.mimeType,
-                bitrate = selectedAudioFormat?.bitrate?.takeIf { it > 0 }
-                    ?: current?.bitrate,
-                sampleRate = selectedAudioFormat?.sampleRate?.takeIf { it > 0 }
-                    ?: current?.sampleRate,
-                channelCount = selectedAudioFormat?.channelCount?.takeIf { it > 0 } ?: current?.channelCount,
-                bitDepth = selectedAudioFormat?.pcmEncoding?.let(::extractBitDepthFromPcmEncoding) ?: current?.bitDepth
+                mimeType = newMime,
+                bitrate = resolvedBitrate,
+                sampleRate = compatibleFormat?.sampleRate?.takeIf { it > 0 }
+                    ?: if (canInheritCurrent) current?.sampleRate else null,
+                channelCount = compatibleFormat?.channelCount?.takeIf { it > 0 }
+                    ?: if (canInheritCurrent) current?.channelCount else null,
+                bitDepth = compatibleFormat?.pcmEncoding?.let(::extractBitDepthFromPcmEncoding)
+                    ?: if (canInheritCurrent) current?.bitDepth else null
             )
 
             _playbackAudioMetadata.value = metadata
@@ -2587,6 +2610,7 @@ class PlayerViewModel @Inject constructor(
 
         if (metadataProbeMediaId == mediaId && metadataProbeJob?.isActive == true) return
 
+        val currentSongSnapshot = playbackStateHolder.stablePlayerState.value.currentSong?.takeIf { it.id == mediaId }
         metadataProbeJob?.cancel()
         metadataProbeMediaId = mediaId
         metadataProbeJob = viewModelScope.launch(dispatchers.io) {
@@ -2598,7 +2622,7 @@ class PlayerViewModel @Inject constructor(
                         .extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
                         ?.takeIf { it.isNotBlank() }
                         ?: context.contentResolver.getType(uri)
-                    val bitrate = retriever
+                    var bitrate = retriever
                         .extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
                         ?.toIntOrNull()
                         ?.takeIf { it > 0 }
@@ -2607,6 +2631,26 @@ class PlayerViewModel @Inject constructor(
                             ?.toIntOrNull()
                             ?.takeIf { it > 0 }
                     } else null
+                    val durationMs = retriever
+                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0L }
+                        ?: currentSongSnapshot?.duration?.takeIf { it > 0L }
+                    if (bitrate == null) {
+                        val songPath = currentSongSnapshot?.path
+                        if (!songPath.isNullOrBlank()) {
+                            val file = java.io.File(songPath)
+                            if (file.exists() && file.canRead()) {
+                                bitrate = runCatching {
+                                    com.lostf1sh.pixelplayeross.data.media.AudioMetadataReader.read(file)?.bitrate
+                                }.getOrNull()
+                                    ?.takeIf { it > 0 }
+                                    ?: durationMs?.takeIf { it > 0L }?.let { dur ->
+                                        ((file.length() * 8L * 1000L) / dur).toInt().takeIf { it > 0 }
+                                    }
+                            }
+                        }
+                    }
                     PlaybackAudioMetadata(
                         mediaId = mediaId,
                         mimeType = mimeType,
@@ -2857,7 +2901,9 @@ class PlayerViewModel @Inject constructor(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                refreshPlaybackAudioMetadata(playerCtrl)
+                if (playbackState == Player.STATE_READY) {
+                    refreshPlaybackAudioMetadata(playerCtrl)
+                }
                 syncDisplayedMediaItemIfChanged(playerCtrl)
 
                 bufferingDebounceJob?.cancel()
@@ -4480,9 +4526,7 @@ class PlayerViewModel @Inject constructor(
     private fun loadLyricsForCurrentSong() {
         val currentSong = playbackStateHolder.stablePlayerState.value.currentSong ?: return
         lyricsLoadJob?.cancel()
-        lyricsLoadJob = viewModelScope.launch(dispatchers.io) {
-            lyricsStateHolder.loadLyricsForSong(currentSong, lyricsSourcePreference.value)
-        }
+        lyricsStateHolder.loadLyricsForSong(currentSong, lyricsSourcePreference.value)
     }
 
     fun saveBatchMetadata(
@@ -5078,14 +5122,46 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun resetLyricsForCurrentSong() {
-        val songId = stablePlayerState.value.currentSong?.id?.toLongOrNull() ?: return
+        val currentSong = stablePlayerState.value.currentSong ?: return
+        val songIdStr = currentSong.id
+        val songId = songIdStr.toLongOrNull() ?: return
+        playbackStateHolder.updateStablePlayerState { state ->
+            state.copy(
+                lyrics = null,
+                isLoadingLyrics = false,
+                currentSong = if (state.currentSong?.id == songIdStr) state.currentSong.copy(lyrics = null) else state.currentSong
+            )
+        }
+        _playerUiState.update { uiState ->
+            uiState.copy(
+                currentPlaybackQueue = uiState.currentPlaybackQueue.map { song ->
+                    if (song.id == songIdStr) song.copy(lyrics = null) else song
+                }.toPlaybackQueue()
+            )
+        }
+        _selectedSongForInfo.update { selected ->
+            if (selected?.id == songIdStr) selected.copy(lyrics = null) else selected
+        }
         lyricsStateHolder.resetLyrics(songId)
-        playbackStateHolder.updateStablePlayerState { state -> state.copy(lyrics = null) }
     }
 
     fun resetAllLyrics() {
+        playbackStateHolder.updateStablePlayerState { state ->
+            state.copy(
+                lyrics = null,
+                isLoadingLyrics = false,
+                currentSong = state.currentSong?.copy(lyrics = null)
+            )
+        }
+        _playerUiState.update { uiState ->
+            uiState.copy(
+                currentPlaybackQueue = uiState.currentPlaybackQueue.map { song ->
+                    song.copy(lyrics = null)
+                }.toPlaybackQueue()
+            )
+        }
+        _selectedSongForInfo.update { selected -> selected?.copy(lyrics = null) }
         lyricsStateHolder.resetAllLyrics()
-        playbackStateHolder.updateStablePlayerState { state -> state.copy(lyrics = null) }
     }
 
     /**
@@ -5175,7 +5251,11 @@ class PlayerViewModel @Inject constructor(
                 if (result.isSuccess) {
                     val enriched = result.getOrThrow()
                     val hasTranslationOrRomanization = enriched.hasSubstantialTranslation(targetLangCode) ||
-                        enriched.synced?.any { !it.translation.isNullOrBlank() || !it.romanization.isNullOrBlank() } == true ||
+                        enriched.synced?.any {
+                            !it.translation.isNullOrBlank() ||
+                                !it.romanization.isNullOrBlank() ||
+                                !it.background?.translation.isNullOrBlank()
+                        } == true ||
                         enriched.plain?.any { '\n' in it } == true
                     if (hasTranslationOrRomanization) {
                         val translationPrefKey = booleanPreferencesKey("show_lyrics_translation")
@@ -5433,4 +5513,35 @@ internal fun parsePersistedLyrics(rawLyrics: String?): Lyrics? {
     return parsedLyrics.takeIf {
         !it.synced.isNullOrEmpty() || !it.plain.isNullOrEmpty()
     }
+}
+
+internal fun isAudioMimeCompatibleWithSong(reportedMimeType: String?, song: Song?): Boolean {
+    val reported = reportedMimeType?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        ?: return false
+    if (song == null) return true
+
+    fun canonicalFamily(value: String): String? = when {
+        value.contains("flac") -> "flac"
+        value.contains("mpeg") || value.contains("mp3") -> "mp3"
+        value.contains("mp4") || value.contains("m4a") || value.contains("aac") -> "mp4"
+        value.contains("opus") -> "opus"
+        value.contains("vorbis") || value.contains("ogg") || value.contains("oga") -> "ogg"
+        value.contains("wav") || value.contains("wave") || value.contains("pcm") -> "wav"
+        value.contains("alac") -> "alac"
+        value.contains("wma") -> "wma"
+        else -> null
+    }
+
+    val reportedFamily = canonicalFamily(reported) ?: return true
+    val songMimeFamily = song.mimeType?.trim()?.lowercase(java.util.Locale.ROOT)?.let(::canonicalFamily)
+    val songExtFamily = song.path.substringAfterLast('.', missingDelimiterValue = "")
+        .lowercase(java.util.Locale.ROOT)
+        .takeIf { it.isNotEmpty() }
+        ?.let(::canonicalFamily)
+
+    val expectedFamily = songExtFamily ?: songMimeFamily ?: return true
+    if (expectedFamily == "mp4" && reportedFamily == "alac") return true
+    if (expectedFamily == "alac" && reportedFamily == "mp4") return true
+    if (expectedFamily == "ogg" && reportedFamily == "opus") return true
+    return reportedFamily == expectedFamily
 }

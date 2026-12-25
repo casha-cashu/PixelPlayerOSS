@@ -2,13 +2,12 @@ package com.lostf1sh.pixelplayeross.presentation.viewmodel
 
 import com.lostf1sh.pixelplayeross.R
 import com.lostf1sh.pixelplayeross.data.media.AudioMetadataReader
-import com.lostf1sh.pixelplayeross.data.media.CoverArtUpdate
 import com.lostf1sh.pixelplayeross.data.media.SongMetadataEditor
 import com.lostf1sh.pixelplayeross.data.model.Lyrics
-import com.lostf1sh.pixelplayeross.data.model.hasSubstantialTranslation
 import com.lostf1sh.pixelplayeross.data.model.LyricsSourcePreference
 import com.lostf1sh.pixelplayeross.data.model.Song
 import com.lostf1sh.pixelplayeross.data.preferences.UserPreferencesRepository
+import com.lostf1sh.pixelplayeross.data.repository.LyricsException
 import com.lostf1sh.pixelplayeross.data.repository.LyricsSearchResult
 import com.lostf1sh.pixelplayeross.data.repository.MusicRepository
 import com.lostf1sh.pixelplayeross.data.repository.NoLyricsFoundException
@@ -28,10 +27,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.collections.immutable.toImmutableList
 
 /**
@@ -120,11 +119,13 @@ class LyricsStateHolder @Inject constructor(
             loadCallback?.onLoadingStarted(targetSongId)
 
             val immediateLyrics = try {
-                withContext(Dispatchers.IO) {
-                    musicRepository.getLyricsImmediate(
-                        song = song,
-                        sourcePreference = sourcePreference
-                    )
+                withTimeoutOrNull(5_000L) {
+                    withContext(Dispatchers.IO) {
+                        musicRepository.getLyricsImmediate(
+                            song = song,
+                            sourcePreference = sourcePreference
+                        )
+                    }
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -134,26 +135,6 @@ class LyricsStateHolder @Inject constructor(
 
             if (pendingLoad === request) pendingLoad = null
             loadCallback?.onLyricsLoaded(targetSongId, immediateLyrics)
-
-            if (immediateLyrics != null) {
-                val alreadyTranslated = immediateLyrics.hasSubstantialTranslation()
-                val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
-                    .getOrDefault(false)
-                if (!alreadyTranslated && geminiEnabled) {
-                    val enriched = try {
-                        withContext(Dispatchers.IO) {
-                            musicRepository.enrichLyricsWithGemini(song, immediateLyrics)
-                        }
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (_: Exception) {
-                        immediateLyrics
-                    }
-                    if (enriched != immediateLyrics) {
-                        loadCallback?.onLyricsLoaded(targetSongId, enriched)
-                    }
-                }
-            }
         }
     }
 
@@ -246,17 +227,6 @@ class LyricsStateHolder @Inject constructor(
                             _songUpdates.emit(optimisticSong to baseLyrics)
                             _searchUiState.value = LyricsSearchUiState.Success(baseLyrics)
                             _messageEvents.emit(contextHelper(messageResId))
-
-                            val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
-                                .getOrDefault(false)
-                            if (geminiEnabled) {
-                                val enriched = withContext(Dispatchers.IO) {
-                                    musicRepository.enrichLyricsWithGemini(optimisticSong, baseLyrics)
-                                }
-                                if (enriched != baseLyrics) {
-                                    _songUpdates.emit(optimisticSong to enriched)
-                                }
-                            }
                             return@launch
                         }
                     }
@@ -264,7 +234,10 @@ class LyricsStateHolder @Inject constructor(
             }
 
             if (forcePickResults) {
-                musicRepository.searchRemoteLyrics(song)
+                val searchResult = withTimeoutOrNull(7_000L) {
+                    musicRepository.searchRemoteLyrics(song)
+                } ?: Result.failure(LyricsException(contextHelper(R.string.lyrics_fetch_timeout)))
+                searchResult
                     .onSuccess { (query, results) ->
                         _searchUiState.value = LyricsSearchUiState.PickResult(query, results.toImmutableList())
                     }
@@ -272,30 +245,21 @@ class LyricsStateHolder @Inject constructor(
                         handleError(error)
                     }
             } else {
-                musicRepository.getLyricsFromRemote(song)
+                val remoteResult = withTimeoutOrNull(7_000L) {
+                    musicRepository.getLyricsFromRemote(song)
+                } ?: Result.failure(LyricsException(contextHelper(R.string.lyrics_fetch_timeout)))
+                remoteResult
                     .onSuccess { (lyrics, rawLyrics) ->
                         val optimisticSong = song.withPersistedLyrics(rawLyrics, refreshedAlbumArtUri = null)
                         _songUpdates.emit(optimisticSong to lyrics)
                         _searchUiState.value = LyricsSearchUiState.Success(lyrics)
-                        val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(song, rawLyrics)
-                        val updatedSong = song.withPersistedLyrics(rawLyrics, refreshedAlbumArtUri)
-                        if (refreshedAlbumArtUri != null && refreshedAlbumArtUri != song.albumArtUriString) {
-                            _songUpdates.emit(updatedSong to lyrics)
-                        }
-                        val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
-                            .getOrDefault(false)
-                        if (geminiEnabled && !lyrics.hasSubstantialTranslation()) {
-                            val enriched = withContext(Dispatchers.IO) {
-                                musicRepository.enrichLyricsWithGemini(updatedSong, lyrics)
-                            }
-                            if (enriched != lyrics) {
-                                _songUpdates.emit(updatedSong to enriched)
-                            }
-                        }
                     }
                     .onFailure { error ->
                         if (error is NoLyricsFoundException) {
-                            musicRepository.searchRemoteLyrics(song)
+                            val searchResult = withTimeoutOrNull(7_000L) {
+                                musicRepository.searchRemoteLyrics(song)
+                            } ?: Result.failure(LyricsException(contextHelper(R.string.lyrics_fetch_timeout)))
+                            searchResult
                                 .onSuccess { (query, results) ->
                                     _searchUiState.value = LyricsSearchUiState.PickResult(query, results.toImmutableList())
                                 }
@@ -318,7 +282,10 @@ class LyricsStateHolder @Inject constructor(
         loadingScope = scope
         loadingJob = scope?.launch {
             _searchUiState.value = LyricsSearchUiState.Loading
-            musicRepository.searchRemoteLyricsByQuery(title, artist)
+            val searchResult = withTimeoutOrNull(7_000L) {
+                musicRepository.searchRemoteLyricsByQuery(title, artist)
+            } ?: Result.failure(LyricsException("Lyrics search timed out"))
+            searchResult
                 .onSuccess { (q, results) ->
                     _searchUiState.value = LyricsSearchUiState.PickResult(q, results.toImmutableList())
                 }
@@ -349,24 +316,6 @@ class LyricsStateHolder @Inject constructor(
             // and opens a second FetchLyricsDialog.
             _songUpdates.emit(optimisticSong to remoteLyrics)
             _searchUiState.value = LyricsSearchUiState.Success(remoteLyrics)
-
-            val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(currentSong, result.rawLyrics)
-            val updatedSong = currentSong.withPersistedLyrics(result.rawLyrics, refreshedAlbumArtUri)
-            if (refreshedAlbumArtUri != null && refreshedAlbumArtUri != currentSong.albumArtUriString) {
-                _songUpdates.emit(updatedSong to remoteLyrics)
-            }
-
-            val geminiEnabled = runCatching { userPreferencesRepository.geminiLyricsEnabledFlow.first() }
-                .getOrDefault(false)
-            if (geminiEnabled) {
-                val enriched = withContext(Dispatchers.IO) {
-                    musicRepository.enrichLyricsWithGemini(updatedSong, remoteLyrics)
-                }
-                if (enriched != remoteLyrics) {
-                    musicRepository.cacheLyrics(updatedSong, enriched)
-                    _songUpdates.emit(updatedSong to enriched)
-                }
-            }
         }
     }
 
@@ -387,12 +336,6 @@ class LyricsStateHolder @Inject constructor(
                 val validLyrics = parsedLyrics.takeIf(::hasValidLyrics)
                 val optimisticSong = currentSong.withPersistedLyrics(sanitizedContent, refreshedAlbumArtUri = null)
                 _songUpdates.emit(optimisticSong to validLyrics)
-
-                val refreshedAlbumArtUri = persistLyricsToFileMetadataIfPossible(currentSong, sanitizedContent)
-                if (refreshedAlbumArtUri != null && refreshedAlbumArtUri != currentSong.albumArtUriString) {
-                    val updatedSong = currentSong.withPersistedLyrics(sanitizedContent, refreshedAlbumArtUri)
-                    _songUpdates.emit(updatedSong to validLyrics)
-                }
             }
 
             _messageEvents.emit("Lyrics imported successfully!")
@@ -459,39 +402,6 @@ class LyricsStateHolder @Inject constructor(
             }
             null
         }.getOrNull()
-    }
-
-    private suspend fun persistLyricsToFileMetadataIfPossible(song: Song, rawLyrics: String): String? {
-        val songId = song.id.toLongOrNull() ?: return null
-        val normalizedLyrics = rawLyrics.trim()
-        if (normalizedLyrics.isBlank()) return null
-
-        return withContext(Dispatchers.IO) {
-            val existingArtwork = runCatching {
-                AudioMetadataReader.read(File(song.path))?.artwork
-            }.getOrNull()
-
-            val coverArtUpdate = existingArtwork?.let { artwork ->
-                CoverArtUpdate(
-                    bytes = artwork.bytes,
-                    mimeType = artwork.mimeType ?: "image/jpeg"
-                )
-            }
-
-            runCatching {
-                songMetadataEditor.editSongMetadata(
-                    songId = songId,
-                    newTitle = song.title,
-                    newArtist = song.artist,
-                    newAlbum = song.album,
-                    newGenre = song.genre ?: "",
-                    newLyrics = normalizedLyrics,
-                    newTrackNumber = song.trackNumber,
-                    newDiscNumber = song.discNumber,
-                    coverArtUpdate = coverArtUpdate
-                )
-            }.getOrNull()?.updatedAlbumArtUri
-        }
     }
 
     /**

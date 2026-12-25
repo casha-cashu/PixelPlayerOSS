@@ -309,6 +309,57 @@ class LyricsWordHighlightTest {
     }
 
     @Test
+    fun clusterSyncedWords_suppressesSpacesAroundPunctuationAndSplitsCjkLatinBoundaries() {
+        val mixed = listOf(
+            SyncedWord(1000, "灯った", startsNewWord = true),
+            SyncedWord(1300, "midnight", startsNewWord = false)
+        )
+        val mixedClusters = clusterSyncedWords(mixed)
+        assertEquals(listOf("灯った", "midnight"), mixedClusters.map { it.words.joinToString("") { w -> w.word } })
+        assertEquals(listOf(false, false), mixedClusters.map { it.hasLeadingSpace })
+
+        val punct = listOf(
+            SyncedWord(1000, "(", startsNewWord = true),
+            SyncedWord(1100, "hi", startsNewWord = true),
+            SyncedWord(1300, ",", startsNewWord = true),
+            SyncedWord(1400, "you", startsNewWord = true),
+            SyncedWord(1600, ")", startsNewWord = true)
+        )
+        val punctClusters = clusterSyncedWords(punct)
+        assertEquals(
+            listOf(false, false, false, true, false),
+            punctClusters.map { it.hasLeadingSpace }
+        )
+    }
+
+    @Test
+    fun hasSubstantialTranslation_countsBackingOnlyLinesAndBackgroundTranslations() {
+        val backingTranslated = Lyrics(
+            synced = listOf(
+                SyncedLine(
+                    time = 1000,
+                    line = "",
+                    background = com.lostf1sh.pixelplayeross.data.model.BackgroundVocals(
+                        text = "(yeah)",
+                        translation = "(да)"
+                    )
+                ),
+                SyncedLine(
+                    time = 2000,
+                    line = "Hello",
+                    translation = "Привет",
+                    background = com.lostf1sh.pixelplayeross.data.model.BackgroundVocals(
+                        text = "(ooh)",
+                        translation = "(уу)"
+                    )
+                )
+            ),
+            isAiTranslated = true
+        )
+        assertTrue(backingTranslated.hasSubstantialTranslation("ru"))
+    }
+
+    @Test
     fun hasSubstantialTranslation_ignoresSingleOverlappingPairedLine() {
         val partiallyPaired = Lyrics(
             synced = listOf(

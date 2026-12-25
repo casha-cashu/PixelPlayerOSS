@@ -333,7 +333,9 @@ fun LyricsSheet(
     val currentSong by remember(stablePlayerState) { derivedStateOf { stablePlayerState.currentSong } }
 
     val hasTranslatedLyrics = remember(lyrics) {
-        lyrics?.synced?.any { !it.translation.isNullOrBlank() } == true ||
+        lyrics?.synced?.any {
+            !it.translation.isNullOrBlank() || !it.background?.translation.isNullOrBlank()
+        } == true ||
             lyrics?.plain?.any { '\n' in it } == true
     }
 
@@ -1654,18 +1656,8 @@ fun LyricLineRow(
     val animatedModifier = if (useAnimatedLyrics) {
         baseModifier
             .graphicsLayer {
-                // Add a gentle continuous breathing wave across the entire sung line duration.
-                val lineBreathFactor = if (decorativeMotionEnabled && isCurrentLine) {
-                    val durationMs = (lineEndTimeMs - lineStartTime).coerceAtLeast(1L)
-                    val progress = ((positionProvider() - lineStartTime).toFloat() / durationMs.toFloat())
-                        .coerceIn(0f, 1f)
-                    1f + 0.022f * kotlin.math.sin(progress * Math.PI).toFloat()
-                } else {
-                    1f
-                }
-                val finalScale = scale * lineBreathFactor
-                scaleX = finalScale
-                scaleY = finalScale
+                scaleX = scale
+                scaleY = scale
                 this.alpha = alpha
                 transformOrigin = TransformOrigin(
                     pivotFractionX = when (lyricsAlignment) {
@@ -1782,6 +1774,19 @@ fun LyricLineRow(
             )
         }
 
+        if (showTranslation && sanitizedLine.isNotBlank() && !translationText.isNullOrBlank()) {
+            Text(
+                text = translationText,
+                style = secondaryStyle,
+                color = translationColor,
+                textAlign = textAlign,
+                overflow = TextOverflow.Clip,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp)
+            )
+        }
+
         if (!backgroundClusters.isNullOrEmpty()) {
             SyncedWordFlow(
                 clusters = backgroundClusters,
@@ -1808,9 +1813,11 @@ fun LyricLineRow(
             )
         }
 
-        if (showTranslation && !translationText.isNullOrBlank()) {
+        val backgroundTranslationText = line.background?.translation?.takeIf { it.isNotBlank() }
+            ?: if (sanitizedLine.isBlank()) translationText else null
+        if (showTranslation && !backgroundTranslationText.isNullOrBlank()) {
             Text(
-                text = translationText,
+                text = backgroundTranslationText,
                 style = secondaryStyle,
                 color = translationColor,
                 textAlign = textAlign,
@@ -2026,6 +2033,12 @@ internal fun Char.isCjkOrKana(): Boolean {
         block == Character.UnicodeBlock.BOPOMOFO
 }
 
+internal fun Char.isClosingOrTrailingPunctuation(): Boolean =
+    this in ".,!?;:)]}»”’、。！？；：・…〜～—–-%"
+
+internal fun Char.isOpeningPunctuation(): Boolean =
+    this in "([{«“‘「『（【《〈"
+
 internal fun clusterSyncedWords(words: List<SyncedWord>): List<SyncedWordCluster> {
     if (words.isEmpty()) return emptyList()
 
@@ -2035,17 +2048,25 @@ internal fun clusterSyncedWords(words: List<SyncedWord>): List<SyncedWordCluster
     var currentHasLeadingSpace = false
 
     words.forEachIndexed { index, word ->
-        val splitAfterSpace = word.startsNewWord && currentWords.isNotEmpty()
         val prevLastChar = currentWords.lastOrNull()?.word?.lastOrNull()
         val nextFirstChar = word.word.firstOrNull()
+        val suppressSpace = (prevLastChar != null && prevLastChar.isOpeningPunctuation()) ||
+            (nextFirstChar != null && nextFirstChar.isClosingOrTrailingPunctuation())
+        val splitAfterSpace = word.startsNewWord && currentWords.isNotEmpty()
         val splitAdjacentCjk = !word.startsNewWord &&
             currentWords.isNotEmpty() &&
             prevLastChar != null &&
             nextFirstChar != null &&
             prevLastChar.isCjkOrKana() &&
             nextFirstChar.isCjkOrKana()
+        val splitCjkLatinBoundary = !word.startsNewWord &&
+            currentWords.isNotEmpty() &&
+            prevLastChar != null &&
+            nextFirstChar != null &&
+            (prevLastChar.isCjkOrKana() != nextFirstChar.isCjkOrKana()) &&
+            (prevLastChar.isLetterOrDigit() && nextFirstChar.isLetterOrDigit())
 
-        if (splitAfterSpace || splitAdjacentCjk) {
+        if (splitAfterSpace || splitAdjacentCjk || splitCjkLatinBoundary) {
             clusters += SyncedWordCluster(
                 startIndex = currentStartIndex,
                 words = currentWords.toList(),
@@ -2053,7 +2074,7 @@ internal fun clusterSyncedWords(words: List<SyncedWord>): List<SyncedWordCluster
             )
             currentWords = mutableListOf()
             currentStartIndex = index
-            currentHasLeadingSpace = splitAfterSpace
+            currentHasLeadingSpace = splitAfterSpace && !suppressSpace
         } else if (currentWords.isEmpty()) {
             currentStartIndex = index
             currentHasLeadingSpace = false

@@ -45,15 +45,26 @@ fun List<SyncedLine>.hasRealWordTimings(): Boolean =
 fun Lyrics.hasSubstantialTranslation(targetLanguageCode: String? = java.util.Locale.getDefault().language): Boolean {
     val syncedLines = synced
     if (!syncedLines.isNullOrEmpty()) {
-        val nonBlankCount = syncedLines.count { it.line.isNotBlank() }
+        val nonBlankCount = syncedLines.count { it.line.isNotBlank() || !it.background?.text.isNullOrBlank() }
         if (nonBlankCount == 0) return false
-        val translatedLines = syncedLines
-            .filter {
-                it.line.isNotBlank() &&
-                    !it.translation.isNullOrBlank() &&
-                    !it.translation.trim().equals(it.line.trim(), ignoreCase = true)
+        val translatedLines = buildList {
+            for (item in syncedLines) {
+                val mainTranslation = item.translation?.trim()
+                if (!mainTranslation.isNullOrEmpty() &&
+                    !mainTranslation.equals(item.line.trim(), ignoreCase = true) &&
+                    (item.background == null || !mainTranslation.equals(item.background.text.trim(), ignoreCase = true))
+                ) {
+                    add(mainTranslation)
+                }
+                val bgText = item.background?.text?.trim().orEmpty()
+                val bgTranslation = item.background?.translation?.trim()
+                if (bgText.isNotEmpty() && !bgTranslation.isNullOrEmpty() &&
+                    !bgTranslation.equals(bgText, ignoreCase = true)
+                ) {
+                    add(bgTranslation)
+                }
             }
-            .mapNotNull { it.translation }
+        }
         if (translatedLines.isEmpty()) return false
         if (isAiTranslated) {
             return matchesTargetLanguageScript(translatedLines, targetLanguageCode)
@@ -166,7 +177,8 @@ data class SyncedLine(
 @Serializable
 data class BackgroundVocals(
     val text: String,
-    val words: List<SyncedWord>? = null
+    val words: List<SyncedWord>? = null,
+    val translation: String? = null
 )
 
 @Immutable

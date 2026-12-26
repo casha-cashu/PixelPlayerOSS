@@ -1092,6 +1092,10 @@ class MusicRepositoryImpl @Inject constructor(
         return lyricsRepository.enrichLyricsWithGeminiResult(song, lyrics, targetLanguage, forceRefresh)
     }
 
+    override suspend fun clearGeminiTranslation(song: Song, currentLyrics: Lyrics): Lyrics {
+        return lyricsRepository.clearGeminiTranslation(song, currentLyrics)
+    }
+
     override fun getMusicFolders(storageFilter: StorageFilter): Flow<List<MusicFolder>> {
         return combine(
             userPreferencesRepository.allowedDirectoriesFlow,

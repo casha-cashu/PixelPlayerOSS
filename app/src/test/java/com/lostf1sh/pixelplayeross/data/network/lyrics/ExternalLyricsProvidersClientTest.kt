@@ -156,6 +156,29 @@ class ExternalLyricsProvidersClientTest {
     }
 
     @Test
+    fun `buildBetterLyricsCandidateUrls prioritizes s+a+d cache key before album fallback`() {
+        val client = createClient()
+        val withDurationAndAlbum = ExternalLyricsProvidersClient.CleanQuery(
+            title = "jeans",
+            artist = "2hollis",
+            album = "boy",
+            durationSec = 181
+        )
+        val urls = client.buildBetterLyricsCandidateUrls(withDurationAndAlbum)
+        assertThat(urls).containsExactly(
+            "https://lyrics-api.boidu.dev/getLyrics?s=jeans&a=2hollis&d=181",
+            "https://lyrics-api.boidu.dev/getLyrics?s=jeans&a=2hollis&d=181&al=boy",
+            "https://lyrics-api.boidu.dev/getLyrics?s=jeans&a=2hollis"
+        ).inOrder()
+
+        val withoutDuration = withDurationAndAlbum.copy(durationSec = 0)
+        assertThat(client.buildBetterLyricsCandidateUrls(withoutDuration)).containsExactly(
+            "https://lyrics-api.boidu.dev/getLyrics?s=jeans&a=2hollis",
+            "https://lyrics-api.boidu.dev/getLyrics?s=jeans&a=2hollis&al=boy"
+        ).inOrder()
+    }
+
+    @Test
     fun `parsePaxsenixPayload ignores json null fields and parses background vocals without literal null`() {
         val client = createClient()
         val payload = """

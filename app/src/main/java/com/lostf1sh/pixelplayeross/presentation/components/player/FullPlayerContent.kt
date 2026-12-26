@@ -960,6 +960,9 @@ fun FullPlayerContent(
                                         onImportLyrics = { filePickerLauncher.launch(com.lostf1sh.pixelplayeross.utils.LyricsImportSecurity.pickerMimeTypes()) },
                                         onResetLyrics = { playerViewModel.resetLyricsForCurrentSong() },
                                         onSaveLyricsToFile = playerViewModel::saveLyricsToFile,
+                                        onTranslateViaAi = { playerViewModel.translateLyricsViaAi(forceRegenerate = false) },
+                                        onRegenerateTranslation = { playerViewModel.translateLyricsViaAi(forceRegenerate = true) },
+                                        onDeleteTranslation = { playerViewModel.clearLyricsTranslation() },
                                         isShuffleEnabled = isShuffleEnabled,
                                         repeatMode = repeatMode,
                                         isFavoriteProvider = isFavoriteProvider,
@@ -1041,7 +1044,9 @@ fun FullPlayerContent(
             onShuffleToggle = onShuffleToggle,
             onRepeatToggle = onRepeatToggle,
             onFavoriteToggle = onFavoriteToggle,
-            onTranslateViaAi = { playerViewModel.translateLyricsViaAi() }
+            onTranslateViaAi = { playerViewModel.translateLyricsViaAi(forceRegenerate = false) },
+            onRegenerateTranslation = { playerViewModel.translateLyricsViaAi(forceRegenerate = true) },
+            onDeleteTranslation = { playerViewModel.clearLyricsTranslation() }
         )
     }
 

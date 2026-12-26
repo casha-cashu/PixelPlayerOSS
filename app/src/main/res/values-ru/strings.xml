@@ -179,6 +179,11 @@
     <string name="previous_track">Предыдущий трек</string>
     <string name="reset_imported_lyrics">Сбросить импортированный текст</string>
     <string name="lyrics_translate_via_ai">Перевести через ИИ</string>
+    <string name="lyrics_more_translation_section">Перевод</string>
+    <string name="lyrics_regenerate_translation">Перегенерировать перевод</string>
+    <string name="lyrics_delete_translation">Удалить перевод</string>
+    <string name="lyrics_translate_regenerating">Перегенерируем перевод через ИИ…</string>
+    <string name="lyrics_translation_deleted">Перевод удалён</string>
     <string name="lyrics_more_search_other_lyrics">Найти другой текст</string>
     <string name="lyrics_translate_already_translated">Для этого текста уже есть перевод</string>
     <string name="lyrics_translate_progress">Перевод текста песни...</string>

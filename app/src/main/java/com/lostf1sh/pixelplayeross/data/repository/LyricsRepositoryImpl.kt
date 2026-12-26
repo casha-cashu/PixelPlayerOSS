@@ -19,6 +19,7 @@ import com.lostf1sh.pixelplayeross.data.model.hasRealWordTimings
 import com.lostf1sh.pixelplayeross.data.model.matchesTargetLanguageScript
 import com.lostf1sh.pixelplayeross.data.model.requiresNonLatinTargetScript
 import com.lostf1sh.pixelplayeross.data.model.resolveTargetLanguageCode
+import com.lostf1sh.pixelplayeross.data.model.withoutTranslations
 import com.lostf1sh.pixelplayeross.data.network.gemini.GeminiTrackContext
 import com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient
 import com.lostf1sh.pixelplayeross.data.network.lyrics.LrcLibApiService
@@ -1916,6 +1917,50 @@ class LyricsRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun clearGeminiTranslation(song: Song, currentLyrics: Lyrics): Lyrics =
+        withContext(Dispatchers.IO) {
+            clearGeminiCachesOnly(song)
+            val stripped = currentLyrics.withoutTranslations()
+            lyricsCache.put(generateCacheKey(song.id), stripped)
+            stripped
+        }
+
+    private suspend fun clearGeminiCachesOnly(song: Song) {
+        val songIdentifier = song.id.ifBlank { song.contentUriString.ifBlank { song.path } }
+        val identifiers = listOf(song.id, songIdentifier).filter { it.isNotBlank() }.distinct()
+        for (id in identifiers) {
+            try {
+                val prefix = getGeminiSongPrefix(id)
+                geminiLyricsDao?.deleteCacheByPrefix("$prefix%")
+                geminiLyricsDao?.deleteCache("gemini_${sha256Hex(id)}")
+            } catch (e: Exception) {
+                Timber.tag(TAG).w(e, "Error removing Gemini cache for ID: %s", id)
+            }
+        }
+
+        try {
+            val lyricsDir = lyricsCacheDir() ?: return
+            val stableHashes = buildSet {
+                stableSongKeyHash(song)?.let(::add)
+                if (song.id.isNotBlank()) {
+                    val idxFile = File(lyricsDir, "idx_${song.id}")
+                    if (idxFile.exists()) {
+                        runCatching { idxFile.readText().trim() }
+                            .getOrNull()
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let(::add)
+                    }
+                }
+            }
+            for (stableHash in stableHashes) {
+                lyricsDir.listFiles { _, name -> name.startsWith("gemini_${stableHash}_") }
+                    ?.forEach { it.delete() }
+            }
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "Error deleting Gemini disk cache files")
+        }
+    }
+
     override suspend fun resetAllLyrics(): Unit = withContext(Dispatchers.IO) {
         LogUtils.d(this, "Resetting all lyrics")
         lyricsCache.evictAll()
@@ -2203,6 +2248,9 @@ class LyricsRepositoryImpl @Inject constructor(
                 if (!hasUsableGeminiItems(lines, fullItems, resolvedTargetLanguage)) {
                     return Result.failure(IOException("No usable translation returned for $resolvedTargetLanguage"))
                 }
+                if (forceRefresh) {
+                    clearGeminiCachesOnly(song)
+                }
                 dao.insertCache(
                     GeminiLyricsCacheEntity(
                         trackKey = trackKey,
@@ -2214,8 +2262,9 @@ class LyricsRepositoryImpl @Inject constructor(
                 return Result.success(fullItems)
             }
 
-            if (!lyrics.synced.isNullOrEmpty()) {
-                val slots = extractSyncedGeminiSlots(lyrics.synced)
+            val baseLyrics = if (forceRefresh) lyrics.withoutTranslations() else lyrics
+            if (!baseLyrics.synced.isNullOrEmpty()) {
+                val slots = extractSyncedGeminiSlots(baseLyrics.synced)
                 if (slots.isEmpty()) return@withContext Result.success(lyrics)
                 val lines = slots.map { it.text }
 
@@ -2237,11 +2286,11 @@ class LyricsRepositoryImpl @Inject constructor(
                 val items: List<GeminiLyricItem> = cachedItems
                     ?: fetchAndCacheItems(lines, textHash).getOrElse { return@withContext Result.failure(it) }
 
-                val enrichedResult = applyGeminiItemsToSynced(lyrics, items, slots)
+                val enrichedResult = applyGeminiItemsToSynced(baseLyrics, items, slots)
                 lyricsCache.put(generateCacheKey(song.id), enrichedResult)
                 return@withContext Result.success(enrichedResult)
-            } else if (!lyrics.plain.isNullOrEmpty()) {
-                val lines = lyrics.plain.map { it.substringBefore('\n') }
+            } else if (!baseLyrics.plain.isNullOrEmpty()) {
+                val lines = baseLyrics.plain.map { it.substringBefore('\n') }
                 if (lines.all { it.isBlank() }) return@withContext Result.success(lyrics)
 
                 val textHash = hashLyricsText(lines)
@@ -2262,7 +2311,7 @@ class LyricsRepositoryImpl @Inject constructor(
                 val items: List<GeminiLyricItem> = cachedItems
                     ?: fetchAndCacheItems(lines, textHash).getOrElse { return@withContext Result.failure(it) }
 
-                val enrichedResult = applyGeminiItemsToPlain(lyrics, items, lines)
+                val enrichedResult = applyGeminiItemsToPlain(baseLyrics, items, lines)
                 lyricsCache.put(generateCacheKey(song.id), enrichedResult)
                 return@withContext Result.success(enrichedResult)
             }

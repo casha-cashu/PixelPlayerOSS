@@ -38,6 +38,57 @@ fun List<SyncedLine>.hasRealWordTimings(): Boolean =
     any { it.hasRealWordTimings() }
 
 /**
+ * Returns true when this lyrics object has displayable translation text.
+ * Unlike checking `plain` for `\n` unconditionally, synced lyrics only inspect
+ * explicit translation fields so Japanese/CJK romanization does not trigger a false positive.
+ */
+fun Lyrics.hasDisplayableTranslation(): Boolean {
+    val syncedLines = synced
+    if (!syncedLines.isNullOrEmpty()) {
+        return syncedLines.any {
+            !it.translation.isNullOrBlank() || !it.background?.translation.isNullOrBlank()
+        }
+    }
+    val plainLines = plain
+    if (!plainLines.isNullOrEmpty()) {
+        return isAiTranslated || plainLines.any { entry ->
+            '\n' in entry && entry.substringAfter('\n').isNotBlank()
+        }
+    }
+    return false
+}
+
+/**
+ * Returns a copy with all translations removed while preserving original lines, timings,
+ * backing vocals, and romanizations.
+ */
+fun Lyrics.withoutTranslations(): Lyrics {
+    val syncedLines = synced
+    if (!syncedLines.isNullOrEmpty()) {
+        val strippedSynced = syncedLines.map { line ->
+            line.copy(
+                translation = null,
+                background = line.background?.copy(translation = null)
+            )
+        }
+        val rebuiltPlain = strippedSynced.map { line ->
+            buildString {
+                append(line.line.ifBlank { line.background?.text.orEmpty() })
+                if (!line.romanization.isNullOrEmpty()) {
+                    append("\n").append(line.romanization)
+                }
+            }
+        }
+        return copy(synced = strippedSynced, plain = rebuiltPlain, isAiTranslated = false)
+    }
+    val plainLines = plain
+    if (!plainLines.isNullOrEmpty()) {
+        return copy(plain = plainLines.map { it.substringBefore('\n') }, isAiTranslated = false)
+    }
+    return copy(isAiTranslated = false)
+}
+
+/**
  * Returns true when this lyrics object carries actual non-blank translations distinct from the
  * original lines and matching the target script (so English backing-vocal / overlay lines paired
  * by identical LRC timestamp or empty AI responses are not mistaken for e.g. a Russian translation).

@@ -47,6 +47,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import com.lostf1sh.pixelplayeross.data.model.Lyrics
 import com.lostf1sh.pixelplayeross.data.model.LyricsSourcePreference
+import com.lostf1sh.pixelplayeross.data.model.hasDisplayableTranslation
 import com.lostf1sh.pixelplayeross.data.model.hasSubstantialTranslation
 import com.lostf1sh.pixelplayeross.data.preferences.dataStore
 import com.lostf1sh.pixelplayeross.data.model.SearchFilterType
@@ -5195,7 +5196,7 @@ class PlayerViewModel @Inject constructor(
 
     private val inFlightTranslationSongIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    fun translateLyricsViaAi() {
+    fun translateLyricsViaAi(forceRegenerate: Boolean = false) {
         val currentSong = stablePlayerState.value.currentSong ?: run {
             Timber.tag("PlayerViewModel").w("Gemini translate: currentSong is null")
             return
@@ -5215,7 +5216,7 @@ class PlayerViewModel @Inject constructor(
         val targetLangCode = locale.language.takeIf { it.isNotBlank() }
         val hasGenuineAiTranslation = currentLyrics.isAiTranslated &&
             currentLyrics.hasSubstantialTranslation(targetLangCode)
-        if (hasGenuineAiTranslation) {
+        if (!forceRegenerate && hasGenuineAiTranslation) {
             viewModelScope.launch {
                 val translationPrefKey = booleanPreferencesKey("show_lyrics_translation")
                 val isShown = runCatching {
@@ -5248,8 +5249,18 @@ class PlayerViewModel @Inject constructor(
                     return@launch
                 }
 
-                Timber.tag("PlayerViewModel").i("Starting Gemini lyrics translation for: %s (id=%s)", currentSong.title, requestedSongId)
-                _toastEvents.emit(context.getString(R.string.lyrics_translate_progress))
+                Timber.tag("PlayerViewModel").i(
+                    "Starting Gemini lyrics translation for: %s (id=%s, regenerate=%s)",
+                    currentSong.title,
+                    requestedSongId,
+                    forceRegenerate
+                )
+                val progressRes = if (forceRegenerate) {
+                    R.string.lyrics_translate_regenerating
+                } else {
+                    R.string.lyrics_translate_progress
+                }
+                _toastEvents.emit(context.getString(progressRes))
 
                 val result = musicRepository.enrichLyricsWithGeminiResult(
                     song = currentSong,
@@ -5298,6 +5309,21 @@ class PlayerViewModel @Inject constructor(
             } finally {
                 inFlightTranslationSongIds.remove(requestedSongId)
             }
+        }
+    }
+
+    fun clearLyricsTranslation() {
+        val currentSong = stablePlayerState.value.currentSong ?: return
+        val currentLyrics = stablePlayerState.value.lyrics ?: return
+        if (!currentLyrics.hasDisplayableTranslation()) return
+
+        val requestedSongId = currentSong.id
+        viewModelScope.launch {
+            val stripped = musicRepository.clearGeminiTranslation(currentSong, currentLyrics)
+            if (stablePlayerState.value.currentSong?.id == requestedSongId) {
+                playbackStateHolder.updateStablePlayerState { it.copy(lyrics = stripped) }
+            }
+            _toastEvents.emit(context.getString(R.string.lyrics_translation_deleted))
         }
     }
 

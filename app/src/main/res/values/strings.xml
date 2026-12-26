@@ -71,6 +71,11 @@
     <string name="no_lyrics_to_save">No lyrics available to save</string>
     <string name="reset_imported_lyrics">Reset imported lyrics</string>
     <string name="lyrics_translate_via_ai">Translate via AI</string>
+    <string name="lyrics_more_translation_section">Translation</string>
+    <string name="lyrics_regenerate_translation">Regenerate translation</string>
+    <string name="lyrics_delete_translation">Delete translation</string>
+    <string name="lyrics_translate_regenerating">Regenerating translation via AI…</string>
+    <string name="lyrics_translation_deleted">Translation deleted</string>
     <string name="lyrics_more_search_other_lyrics">Search other lyrics</string>
     <string name="lyrics_translate_already_translated">These lyrics already have a translation</string>
     <string name="lyrics_translate_progress">Translating lyrics...</string>

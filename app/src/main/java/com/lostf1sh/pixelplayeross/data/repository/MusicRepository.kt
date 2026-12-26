@@ -346,6 +346,8 @@ interface MusicRepository {
         forceRefresh: Boolean = false
     ): Result<Lyrics>
 
+    suspend fun clearGeminiTranslation(song: Song, currentLyrics: Lyrics): Lyrics
+
     fun getMusicFolders(
         storageFilter: com.lostf1sh.pixelplayeross.data.model.StorageFilter = com.lostf1sh.pixelplayeross.data.model.StorageFilter.ALL
     ): Flow<List<com.lostf1sh.pixelplayeross.data.model.MusicFolder>>

@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -266,29 +267,55 @@ class ExternalLyricsProvidersClient @Inject constructor(
 
     // region Providers
 
+    internal fun buildBetterLyricsCandidateUrls(query: CleanQuery): List<String> {
+        fun buildUrl(includeDuration: Boolean, includeAlbum: Boolean): String =
+            BETTER_LYRICS_URL.toHttpUrl().newBuilder()
+                .addQueryParameter("s", query.title)
+                .addQueryParameter("a", query.artist)
+                .apply {
+                    if (includeDuration && query.durationSec > 0) {
+                        addQueryParameter("d", query.durationSec.toString())
+                    }
+                    if (includeAlbum && query.album.isNotBlank()) {
+                        addQueryParameter("al", query.album)
+                    }
+                }
+                .build()
+                .toString()
+
+        return buildList {
+            if (query.durationSec > 0) {
+                // Better Lyrics' public cache is keyed on YouTube Music's `s+a+d` query (without `al`).
+                add(buildUrl(includeDuration = true, includeAlbum = false))
+                if (query.album.isNotBlank()) {
+                    add(buildUrl(includeDuration = true, includeAlbum = true))
+                }
+                add(buildUrl(includeDuration = false, includeAlbum = false))
+            } else {
+                add(buildUrl(includeDuration = false, includeAlbum = false))
+                if (query.album.isNotBlank()) {
+                    add(buildUrl(includeDuration = false, includeAlbum = true))
+                }
+            }
+        }.distinct()
+    }
+
     private suspend fun fetchBetterLyrics(query: CleanQuery): LrcLibResponse? {
         if (query.artist.isBlank()) return null
-        val url = Uri.parse(BETTER_LYRICS_URL).buildUpon()
-            .appendQueryParameter("s", query.title)
-            .appendQueryParameter("a", query.artist)
-            .apply {
-                if (query.durationSec > 0) appendQueryParameter("d", query.durationSec.toString())
-                if (query.album.isNotBlank()) appendQueryParameter("al", query.album)
-            }
-            .build()
-            .toString()
-
-        val body = httpGetText(url, accept = "application/json") ?: return null
-        val ttml = JSONObject(body).optNonNullString("ttml") ?: return null
-        val enhancedLrc = TtmlLyricsParser.parseToEnhancedLrc(ttml) ?: return null
-        return buildSyncedResponse(
-            provider = "Better Lyrics",
-            title = query.title,
-            artist = query.artist,
-            album = query.album,
-            durationSec = query.durationSec.toDouble(),
-            syncedLrc = enhancedLrc
-        )
+        for (url in buildBetterLyricsCandidateUrls(query)) {
+            val body = httpGetText(url, accept = "application/json") ?: continue
+            val ttml = runCatching { JSONObject(body).optNonNullString("ttml") }.getOrNull() ?: continue
+            val enhancedLrc = TtmlLyricsParser.parseToEnhancedLrc(ttml) ?: continue
+            return buildSyncedResponse(
+                provider = "Better Lyrics",
+                title = query.title,
+                artist = query.artist,
+                album = query.album,
+                durationSec = query.durationSec.toDouble(),
+                syncedLrc = enhancedLrc
+            )
+        }
+        return null
     }
 
     private suspend fun fetchBinimum(query: CleanQuery): LrcLibResponse? {

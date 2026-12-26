@@ -13,6 +13,7 @@ import com.lostf1sh.pixelplayeross.data.model.LyricsSourcePreference
 import com.lostf1sh.pixelplayeross.data.model.Song
 import com.lostf1sh.pixelplayeross.data.model.SyncedLine
 import com.lostf1sh.pixelplayeross.data.model.SyncedWord
+import com.lostf1sh.pixelplayeross.data.model.hasDisplayableTranslation
 import com.lostf1sh.pixelplayeross.data.network.lyrics.LrcLibApiService
 import com.lostf1sh.pixelplayeross.data.network.lyrics.LrcLibResponse
 import com.lostf1sh.pixelplayeross.data.preferences.UserPreferencesRepository
@@ -1427,5 +1428,130 @@ class LyricsRepositoryImplTest {
                 sendAudio = true
             )
         }
+    }
+
+    @Test
+    fun clearGeminiTranslation_removesOnlyTranslationAndClearsGeminiCaches() = runTest {
+        val lyricsDao = mockk<LyricsDao>(relaxed = true)
+        val geminiDao = mockk<GeminiLyricsDao>(relaxed = true)
+        val repository = createRepository(
+            context = testContext(),
+            lyricsDao = lyricsDao,
+            geminiLyricsDao = geminiDao
+        )
+        val song = testSong("604", "jeans", "2hollis", duration = 181_000L)
+        val translated = Lyrics(
+            synced = listOf(
+                SyncedLine(
+                    time = 1000,
+                    line = "鏡よ鏡",
+                    romanization = "Kagami yo kagami",
+                    translation = "Зеркало, зеркало",
+                    background = com.lostf1sh.pixelplayeross.data.model.BackgroundVocals(
+                        text = "(listen)",
+                        translation = "(слушай)"
+                    )
+                )
+            ),
+            plain = listOf("鏡よ鏡\nKagami yo kagami\nЗеркало, зеркало\n(слушай)"),
+            areFromRemote = true,
+            remoteProvider = "LRCLIB",
+            isAiTranslated = true
+        )
+
+        val stripped = repository.clearGeminiTranslation(song, translated)
+
+        assertThat(stripped.isAiTranslated).isFalse()
+        assertThat(stripped.areFromRemote).isTrue()
+        assertThat(stripped.remoteProvider).isEqualTo("LRCLIB")
+        assertThat(stripped.synced).hasSize(1)
+        val line = stripped.synced!!.single()
+        assertThat(line.line).isEqualTo("鏡よ鏡")
+        assertThat(line.romanization).isEqualTo("Kagami yo kagami")
+        assertThat(line.translation).isNull()
+        assertThat(line.background?.text).isEqualTo("(listen)")
+        assertThat(line.background?.translation).isNull()
+        assertThat(stripped.plain).containsExactly("鏡よ鏡\nKagami yo kagami")
+        coVerify(atLeast = 1) { geminiDao.deleteCacheByPrefix(any()) }
+        coVerify(exactly = 0) { lyricsDao.deleteLyrics(any()) }
+    }
+
+    @Test
+    fun enrichLyricsWithGeminiResult_forceRefreshStripsStaleLineTranslationsBeforeApplyingNewResult() = runTest {
+        val geminiClient = mockk<GeminiLyricsClient>(relaxed = true)
+        val geminiDao = mockk<GeminiLyricsDao>(relaxed = true)
+        val userPrefs = userPreferencesRepository(
+            externalLyricsEnabled = false,
+            geminiLyricsEnabled = false,
+            geminiApiKey = "test-key",
+            geminiModel = "gemini-helium"
+        )
+        coEvery {
+            geminiClient.translateAndRomanize(
+                lines = listOf("Hello", "2hollis"),
+                apiKey = "test-key",
+                targetLanguage = "Russian",
+                preferredModel = any(),
+                trackContext = any(),
+                sendAudio = any(),
+                useGoogleSearch = any()
+            )
+        } returns Result.success(
+            listOf(
+                GeminiLyricItem(original = "Hello", romanized = null, translated = "Новый перевод"),
+                GeminiLyricItem(original = "2hollis", romanized = null, translated = "2hollis")
+            )
+        )
+
+        val repository = createRepository(
+            context = testContext(),
+            lyricsDao = mockk<LyricsDao>(relaxed = true),
+            userPreferencesRepository = userPrefs,
+            geminiLyricsClient = geminiClient,
+            geminiLyricsDao = geminiDao
+        )
+        val song = testSong("605", "jeans", "2hollis", duration = 181_000L)
+        val existingTranslated = Lyrics(
+            synced = listOf(
+                SyncedLine(1000, "Hello", translation = "Старый перевод"),
+                SyncedLine(2000, "2hollis", translation = "Старый хвост")
+            ),
+            isAiTranslated = true
+        )
+
+        val result = repository.enrichLyricsWithGeminiResult(
+            song = song,
+            lyrics = existingTranslated,
+            targetLanguage = "Russian",
+            forceRefresh = true
+        )
+
+        assertThat(result.isSuccess).isTrue()
+        val updated = result.getOrThrow()
+        assertThat(updated.synced!![0].translation).isEqualTo("Новый перевод")
+        assertThat(updated.synced!![1].translation).isNull()
+        coVerify(atLeast = 1) { geminiDao.deleteCacheByPrefix(any()) }
+    }
+
+    @Test
+    fun hasDisplayableTranslation_ignoresSyncedRomanizationOnly() {
+        val romanizedOnly = Lyrics(
+            synced = listOf(
+                SyncedLine(
+                    time = 1000,
+                    line = "鏡よ鏡",
+                    romanization = "Kagami yo kagami",
+                    translation = null
+                )
+            ),
+            plain = listOf("鏡よ鏡\nKagami yo kagami"),
+            isAiTranslated = false
+        )
+        assertThat(romanizedOnly.hasDisplayableTranslation()).isFalse()
+
+        val withTranslation = romanizedOnly.copy(
+            synced = listOf(romanizedOnly.synced!!.single().copy(translation = "Зеркало, зеркало"))
+        )
+        assertThat(withTranslation.hasDisplayableTranslation()).isTrue()
     }
 }

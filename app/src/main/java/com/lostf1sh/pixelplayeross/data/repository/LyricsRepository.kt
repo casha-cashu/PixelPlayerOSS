@@ -106,4 +106,10 @@ interface LyricsRepository {
         targetLanguage: String = "English",
         forceRefresh: Boolean = false
     ): Result<Lyrics>
+
+    /**
+     * Deletes cached Gemini translations for [song] while keeping original lyrics intact,
+     * and returns [currentLyrics] with translations stripped.
+     */
+    suspend fun clearGeminiTranslation(song: Song, currentLyrics: Lyrics): Lyrics
 }

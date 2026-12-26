@@ -111,6 +111,7 @@ import androidx.compose.ui.unit.sp
 
 import com.lostf1sh.pixelplayeross.data.model.SyncedLine
 import com.lostf1sh.pixelplayeross.data.model.SyncedWord
+import com.lostf1sh.pixelplayeross.data.model.hasDisplayableTranslation
 import com.lostf1sh.pixelplayeross.data.repository.LyricsSearchResult
 import com.lostf1sh.pixelplayeross.presentation.screens.TabAnimation
 import com.lostf1sh.pixelplayeross.presentation.components.subcomps.FetchLyricsDialog
@@ -288,6 +289,8 @@ fun LyricsSheet(
     onRepeatToggle: () -> Unit,
     onFavoriteToggle: () -> Unit,
     onTranslateViaAi: () -> Unit = {},
+    onRegenerateTranslation: () -> Unit = {},
+    onDeleteTranslation: () -> Unit = {},
     isVisible: Boolean = true,
     modifier: Modifier = Modifier,
     swipeThreshold: Dp = 100.dp,
@@ -334,10 +337,7 @@ fun LyricsSheet(
     val currentSong by remember(stablePlayerState) { derivedStateOf { stablePlayerState.currentSong } }
 
     val hasTranslatedLyrics = remember(lyrics) {
-        lyrics?.synced?.any {
-            !it.translation.isNullOrBlank() || !it.background?.translation.isNullOrBlank()
-        } == true ||
-            lyrics?.plain?.any { '\n' in it } == true
+        lyrics?.hasDisplayableTranslation() == true
     }
 
     val hasRomanizedLyrics = remember(lyrics) {
@@ -961,7 +961,7 @@ fun LyricsSheet(
                                         style = scaledTextStyle,
                                         romanization = plainLyricsRomanization?.getOrNull(index),
                                         lyricsAlignment = lyricsAlignment,
-                                        showTranslation = if (hasTranslatedLyrics) showLyricsTranslation else true,
+                                        showTranslation = showLyricsTranslation,
                                         showRomanization = if (hasRomanizedLyrics) showLyricsRomanization else true,
                                         modifier = Modifier.fillMaxWidth(),
                                         onLongClick = {
@@ -1149,6 +1149,8 @@ fun LyricsSheet(
                         )
                     },
                     onTranslateViaAi = onTranslateViaAi,
+                    onRegenerateTranslation = onRegenerateTranslation,
+                    onDeleteTranslation = onDeleteTranslation,
                     onSearchOtherLyrics = {
                         onDismissLyricsSearch()
                         manualFetchRequested = true

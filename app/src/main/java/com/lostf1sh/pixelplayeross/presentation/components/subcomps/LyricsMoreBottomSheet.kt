@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,6 +75,8 @@ fun LyricsMoreBottomSheet(
     canCopyLyrics: Boolean = false,
     onCopyLyrics: () -> Unit = {},
     onTranslateViaAi: () -> Unit = {},
+    onRegenerateTranslation: (() -> Unit)? = null,
+    onDeleteTranslation: (() -> Unit)? = null,
     onSearchOtherLyrics: (() -> Unit)? = null,
     onResetImportedLyrics: () -> Unit,
     onToggleSyncControls: () -> Unit,
@@ -161,28 +165,30 @@ fun LyricsMoreBottomSheet(
                         )
                     )
 
-                    ListItem(
-                        content = { Text(stringResource(R.string.lyrics_translate_via_ai)) },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Rounded.Translate,
-                                contentDescription = null
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(itemBackgroundColor)
-                            .clickable {
-                                onDismissRequest()
-                                onTranslateViaAi()
+                    if (!hasTranslatedLyrics) {
+                        ListItem(
+                            content = { Text(stringResource(R.string.lyrics_translate_via_ai)) },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Translate,
+                                    contentDescription = null
+                                )
                             },
-                        colors = ListItemDefaults.colors(
-                            containerColor = Color.Transparent,
-                            headlineColor = contentColor,
-                            leadingIconColor = contentColor
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(itemBackgroundColor)
+                                .clickable {
+                                    onDismissRequest()
+                                    onTranslateViaAi()
+                                },
+                            colors = ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                                headlineColor = contentColor,
+                                leadingIconColor = contentColor
+                            )
                         )
-                    )
+                    }
 
                     if (onSearchOtherLyrics != null) {
                         ListItem(
@@ -294,6 +300,126 @@ fun LyricsMoreBottomSheet(
                 )
             }
 
+            if (lyrics != null && hasTranslatedLyrics) {
+                val hasRegenerate = onRegenerateTranslation != null
+                val hasDelete = onDeleteTranslation != null
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
+                        text = stringResource(R.string.lyrics_more_translation_section),
+                        color = accentColor,
+                        style = MaterialTheme.typography.bodyLargeEmphasized
+                    )
+
+                    ListItem(
+                        content = { Text(stringResource(R.string.lyrics_more_show_translations)) },
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Rounded.Translate,
+                                contentDescription = null
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = showTranslation,
+                                onCheckedChange = onShowTranslationChange,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = onAccentColor,
+                                    checkedTrackColor = accentColor,
+                                    uncheckedThumbColor = contentColor,
+                                    uncheckedTrackColor = contentColor.copy(alpha = 0.3f)
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(
+                                RoundedCornerShape(
+                                    topStart = 18.dp,
+                                    topEnd = 18.dp,
+                                    bottomStart = if (!hasRegenerate && !hasDelete) 18.dp else 8.dp,
+                                    bottomEnd = if (!hasRegenerate && !hasDelete) 18.dp else 8.dp
+                                )
+                            )
+                            .background(itemBackgroundColor)
+                            .clickable { onShowTranslationChange(!showTranslation) },
+                        colors = ListItemDefaults.colors(
+                            containerColor = Color.Transparent,
+                            headlineColor = contentColor,
+                            leadingIconColor = contentColor
+                        )
+                    )
+
+                    if (hasRegenerate) {
+                        ListItem(
+                            content = { Text(stringResource(R.string.lyrics_regenerate_translation)) },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = 8.dp,
+                                        topEnd = 8.dp,
+                                        bottomStart = if (!hasDelete) 18.dp else 8.dp,
+                                        bottomEnd = if (!hasDelete) 18.dp else 8.dp
+                                    )
+                                )
+                                .background(itemBackgroundColor)
+                                .clickable {
+                                    onDismissRequest()
+                                    onRegenerateTranslation()
+                                },
+                            colors = ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                                headlineColor = contentColor,
+                                leadingIconColor = contentColor
+                            )
+                        )
+                    }
+
+                    if (hasDelete) {
+                        val errorColor = MaterialTheme.colorScheme.error
+                        ListItem(
+                            content = { Text(stringResource(R.string.lyrics_delete_translation)) },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = 8.dp,
+                                        topEnd = 8.dp,
+                                        bottomStart = 18.dp,
+                                        bottomEnd = 18.dp
+                                    )
+                                )
+                                .background(itemBackgroundColor)
+                                .clickable {
+                                    onDismissRequest()
+                                    onDeleteTranslation()
+                                },
+                            colors = ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                                headlineColor = errorColor,
+                                leadingIconColor = errorColor
+                            )
+                        )
+                    }
+                }
+            }
+
             Column(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -374,20 +500,17 @@ fun LyricsMoreBottomSheet(
 
             val isSyncVisible = showSyncedLyrics
             val isRomanizationVisible = hasRomanizedLyrics
-            val isTranslationVisible = hasTranslatedLyrics
             val isImmersiveVisible = showSyncedLyrics && immersiveLyricsEnabled
             val isKeepScreenOnVisible = true
 
-            if (isSyncVisible || isRomanizationVisible || isTranslationVisible || isKeepScreenOnVisible) {
+            if (isSyncVisible || isRomanizationVisible || isKeepScreenOnVisible) {
                 val isRomanizationFirst = isRomanizationVisible && !isSyncVisible
-                val isTranslationFirst = isTranslationVisible && !isSyncVisible && !isRomanizationVisible
 
-                val isSyncLast = isSyncVisible && !isRomanizationVisible && !isTranslationVisible && !isImmersiveVisible && !isKeepScreenOnVisible
-                val isRomanizationLast = isRomanizationVisible && !isTranslationVisible && !isImmersiveVisible && !isKeepScreenOnVisible
-                val isTranslationLast = isTranslationVisible && !isImmersiveVisible && !isKeepScreenOnVisible
+                val isSyncLast = isSyncVisible && !isRomanizationVisible && !isImmersiveVisible && !isKeepScreenOnVisible
+                val isRomanizationLast = isRomanizationVisible && !isImmersiveVisible && !isKeepScreenOnVisible
                 val isImmersiveLast = isImmersiveVisible && !isKeepScreenOnVisible
                 val isKeepScreenOnFirst = isKeepScreenOnVisible && !isSyncVisible &&
-                    !isRomanizationVisible && !isTranslationVisible && !isImmersiveVisible
+                    !isRomanizationVisible && !isImmersiveVisible
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -474,47 +597,6 @@ fun LyricsMoreBottomSheet(
                                 )
                                 .background(itemBackgroundColor)
                                 .clickable { onShowRomanizationChange(!showRomanization) },
-                            colors = ListItemDefaults.colors(
-                                containerColor = Color.Transparent,
-                                headlineColor = contentColor,
-                                leadingIconColor = contentColor
-                            )
-                        )
-                    }
-
-                    if (isTranslationVisible) {
-                        ListItem(
-                            content = { Text(stringResource(R.string.lyrics_more_show_translations)) },
-                            leadingContent = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Translate,
-                                    contentDescription = null
-                                )
-                            },
-                            trailingContent = {
-                                Switch(
-                                    checked = showTranslation,
-                                    onCheckedChange = onShowTranslationChange,
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = onAccentColor,
-                                        checkedTrackColor = accentColor,
-                                        uncheckedThumbColor = contentColor,
-                                        uncheckedTrackColor = contentColor.copy(alpha = 0.3f)
-                                    )
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(
-                                    RoundedCornerShape(
-                                        topStart = if (isTranslationFirst) 18.dp else 8.dp,
-                                        topEnd = if (isTranslationFirst) 18.dp else 8.dp,
-                                        bottomStart = if (isTranslationLast) 24.dp else 8.dp,
-                                        bottomEnd = if (isTranslationLast) 24.dp else 8.dp
-                                    )
-                                )
-                                .background(itemBackgroundColor)
-                                .clickable { onShowTranslationChange(!showTranslation) },
                             colors = ListItemDefaults.colors(
                                 containerColor = Color.Transparent,
                                 headlineColor = contentColor,

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">PixelPlayerOSS</string>
+    <string name="app_name" translatable="false">PixelPlayer Extended</string>
     <string name="app_name_change_title">Alterar nome do aplicativo</string>
     <string name="app_name_change_message">Este aplicativo agora é o PixelPlayerOSS. Continue ouvindo!</string>
     <string name="do_not_show_again">Não mostrar novamente</string>

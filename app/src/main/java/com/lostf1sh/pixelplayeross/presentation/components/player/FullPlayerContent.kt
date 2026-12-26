@@ -364,6 +364,7 @@ fun FullPlayerContent(
         } else {
             val lyrics = lyricsProvider()
             if (lyrics?.synced.isNullOrEmpty() && lyrics?.plain.isNullOrEmpty()) {
+                playerViewModel.resetLyricsSearchState()
                 showFetchLyricsDialog = true
             } else {
                 showLyricsSheet = true
@@ -424,20 +425,13 @@ fun FullPlayerContent(
         }
     }
 
-    LaunchedEffect(lyricsSearchUiState) {
-        when (val state = lyricsSearchUiState) {
-            is LyricsSearchUiState.Success -> {
-                if (showFetchLyricsDialog) {
-                    showFetchLyricsDialog = false
-                    if (!isFoldableTwoPane) {
-                        showLyricsSheet = true
-                    }
-                    playerViewModel.resetLyricsSearchState()
-                }
+    LaunchedEffect(lyricsSearchUiState, showFetchLyricsDialog) {
+        if (showFetchLyricsDialog && lyricsSearchUiState is LyricsSearchUiState.Success) {
+            showFetchLyricsDialog = false
+            if (!isFoldableTwoPane) {
+                showLyricsSheet = true
             }
-            is LyricsSearchUiState.Error -> {
-            }
-            else -> Unit
+            playerViewModel.resetLyricsSearchState()
         }
     }
 
@@ -954,7 +948,10 @@ fun FullPlayerContent(
                                         onSeekTo = { playerViewModel.seekTo(it) },
                                         onExpand = { showLyricsSheet = true },
                                         onClose = { foldableRightPane = null },
-                                        onSearchLyrics = { showFetchLyricsDialog = true },
+                                        onSearchLyrics = {
+                                            playerViewModel.resetLyricsSearchState()
+                                            showFetchLyricsDialog = true
+                                        },
                                         onImportLyrics = { filePickerLauncher.launch(com.lostf1sh.pixelplayeross.utils.LyricsImportSecurity.pickerMimeTypes()) },
                                         onResetLyrics = { playerViewModel.resetLyricsForCurrentSong() },
                                         onSaveLyricsToFile = playerViewModel::saveLyricsToFile,
@@ -1007,6 +1004,7 @@ fun FullPlayerContent(
             stablePlayerStateFlow = playerViewModel.stablePlayerState,
             playbackPositionFlow = playerViewModel.currentPlaybackPosition,
             lyricsSearchUiState = lyricsSearchUiState,
+            isVisible = showLyricsSheet,
             resetLyricsForCurrentSong = {
                 showLyricsSheet = false
                 playerViewModel.resetLyricsForCurrentSong()

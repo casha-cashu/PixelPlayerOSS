@@ -284,6 +284,8 @@
     <string name="dialog_gemini_api_key_hint">AIzaSy…</string>
     <string name="setcat_gemini_model_title">Модель Gemini</string>
     <string name="setcat_gemini_model_subtitle">Выбор модели ИИ для перевода и романизации</string>
+    <string name="setcat_gemini_send_audio_title">Отправлять аудио трека в ИИ</string>
+    <string name="setcat_gemini_send_audio_subtitle">Позволяет Gemini слышать ритм и вокал для более певучего перевода (загружает файл трека, тратит больше трафика и токенов)</string>
     <string name="dialog_gemini_model_title">Выбор модели Gemini</string>
     <string name="dialog_gemini_model_custom_hint">Или введите название модели…</string>
     <string name="gemini_model_fastest">Самая быстрая</string>

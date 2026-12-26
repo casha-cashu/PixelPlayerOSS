@@ -218,6 +218,75 @@ class LyricsStateHolderTest {
         coVerify(exactly = 1) { musicRepository.searchRemoteLyrics(song) }
     }
 
+    @Test
+    fun acceptLyricsSearchResult_survivesConcurrentLoadLyricsForSongWhilePersistenceSuspended() = runTest {
+        val musicRepository = mockk<MusicRepository>(relaxed = true)
+        val userPreferencesRepository = mockk<UserPreferencesRepository>(relaxed = true)
+        val songMetadataEditor = mockk<SongMetadataEditor>(relaxed = true)
+        val holder = LyricsStateHolder(
+            musicRepository = musicRepository,
+            userPreferencesRepository = userPreferencesRepository,
+            songMetadataEditor = songMetadataEditor
+        )
+        val persistGate = CompletableDeferred<Unit>()
+        coEvery { musicRepository.updateLyrics(1L, any()) } coAnswers { persistGate.await() }
+        val loadedEvents = mutableListOf<Lyrics?>()
+        val callback = object : LyricsLoadCallback {
+            override fun onLoadingStarted(songId: String) = Unit
+            override fun onLyricsLoaded(songId: String, lyrics: Lyrics?) {
+                loadedEvents.add(lyrics)
+            }
+        }
+        val state = MutableStateFlow(StablePlayerState())
+        val song = testSong(albumArtUriString = "content://art/song_art_1.jpg")
+        val pickedLyrics = Lyrics(synced = listOf(SyncedLine(1000, "Picked line")))
+        val searchResult = LyricsSearchResult(
+            record = LrcLibResponse(
+                id = 777,
+                name = "Indian Summer",
+                artistName = "Blood Cultures",
+                albumName = "Happy Birthday",
+                duration = 295.0,
+                plainLyrics = null,
+                syncedLyrics = "[00:01.00]Picked line",
+                providerName = "Better Lyrics"
+            ),
+            lyrics = pickedLyrics,
+            rawLyrics = "[00:01.00]Picked line"
+        )
+
+        val ownerScope = CoroutineScope(coroutineContext + SupervisorJob())
+        holder.initialize(ownerScope, callback, state)
+
+        val emittedSongs = mutableListOf<String?>()
+        val songUpdateJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            holder.songUpdates.collect { emittedSongs.add(it.second?.synced?.firstOrNull()?.line) }
+        }
+        runCurrent()
+
+        holder.acceptLyricsSearchResult(searchResult, song)
+        runCurrent()
+
+        // Dialog must already see Success & songUpdate BEFORE slow DB persistence finishes.
+        assertThat(emittedSongs).containsExactly("Picked line")
+        assertThat(holder.searchUiState.value).isInstanceOf(LyricsSearchUiState.Success::class.java)
+
+        // Concurrent Room hydration load must NOT cancel actionJob or overwrite picked state.
+        holder.loadLyricsForSong(song, LyricsSourcePreference.API_FIRST)
+        runCurrent()
+
+        persistGate.complete(Unit)
+        advanceUntilIdle()
+
+        songUpdateJob.cancel()
+        ownerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+
+        assertThat(loadedEvents).isEmpty()
+        assertThat(holder.searchUiState.value).isInstanceOf(LyricsSearchUiState.Success::class.java)
+        coVerify(exactly = 1) { musicRepository.updateLyrics(1L, "[00:01.00]Picked line") }
+        coVerify(exactly = 1) { musicRepository.cacheLyrics(any(), any()) }
+    }
+
     private fun testSong(albumArtUriString: String?): Song {
         return Song(
             id = "1",

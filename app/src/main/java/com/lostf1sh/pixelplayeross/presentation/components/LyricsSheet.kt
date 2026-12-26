@@ -288,6 +288,7 @@ fun LyricsSheet(
     onRepeatToggle: () -> Unit,
     onFavoriteToggle: () -> Unit,
     onTranslateViaAi: () -> Unit = {},
+    isVisible: Boolean = true,
     modifier: Modifier = Modifier,
     swipeThreshold: Dp = 100.dp,
     highlightZoneFraction: Float = 0.08f,
@@ -502,7 +503,7 @@ fun LyricsSheet(
     }
 
     var showFetchLyricsDialog by remember { mutableStateOf(false) }
-    var wasResetTriggered by remember { mutableStateOf(false) }
+    var resetTriggeredForSongId by remember { mutableStateOf<String?>(null) }
     var showSaveLyricsDialog by remember { mutableStateOf(false) }
     var showSyncControls by remember { mutableStateOf(false) }
     var previewSeekPositionMs by remember(currentSong?.id) { mutableStateOf<Long?>(null) }
@@ -582,14 +583,26 @@ fun LyricsSheet(
         immersiveMode = false
     }
 
-    LaunchedEffect(currentSong, lyrics, isLoadingLyrics) {
-        if (currentSong != null && lyrics == null && !isLoadingLyrics) {
-            if (!wasResetTriggered) {
+    LaunchedEffect(isVisible, currentSong?.id, lyrics, isLoadingLyrics) {
+        if (!isVisible) {
+            showFetchLyricsDialog = false
+            return@LaunchedEffect
+        }
+        val activeSongId = currentSong?.id
+        if (lyrics != null) {
+            if (showFetchLyricsDialog) {
+                onDismissLyricsSearch()
+            }
+            showFetchLyricsDialog = false
+            resetTriggeredForSongId = null
+        } else if (activeSongId != null && !isLoadingLyrics) {
+            if (resetTriggeredForSongId != null && resetTriggeredForSongId != activeSongId) {
+                resetTriggeredForSongId = null
+            }
+            if (resetTriggeredForSongId != activeSongId) {
+                onDismissLyricsSearch()
                 showFetchLyricsDialog = true
             }
-        } else if (lyrics != null || isLoadingLyrics) {
-            showFetchLyricsDialog = false
-            wasResetTriggered = false
         }
     }
 
@@ -1120,7 +1133,8 @@ fun LyricsSheet(
                     },
                     onTranslateViaAi = onTranslateViaAi,
                     onResetImportedLyrics = {
-                        wasResetTriggered = true
+                        resetTriggeredForSongId = currentSong?.id
+                        showFetchLyricsDialog = false
                         resetLyricsForCurrentSong()
                     },
                     onToggleSyncControls = {

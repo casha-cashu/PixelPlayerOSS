@@ -275,6 +275,7 @@ constructor(
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_LYRICS_ENABLED = booleanPreferencesKey("gemini_lyrics_enabled")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val GEMINI_LYRICS_SEND_AUDIO = booleanPreferencesKey("gemini_lyrics_send_audio")
 
         val IS_GENRE_GRID_VIEW = booleanPreferencesKey("is_genre_grid_view")
 
@@ -817,6 +818,16 @@ constructor(
     val geminiModelFlow: Flow<String> = dataStore.data.map { preferences ->
         val raw = preferences[PreferencesKeys.GEMINI_MODEL]
         com.lostf1sh.pixelplayeross.data.network.gemini.GeminiLyricsClient.normalizeModelName(raw)
+    }
+
+    val geminiLyricsSendAudioFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.GEMINI_LYRICS_SEND_AUDIO] ?: false
+    }
+
+    suspend fun setGeminiLyricsSendAudio(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.GEMINI_LYRICS_SEND_AUDIO] = enabled
+        }
     }
 
     val enabledOnlineLyricsProvidersFlow: Flow<Set<String>> = dataStore.data.map { preferences ->

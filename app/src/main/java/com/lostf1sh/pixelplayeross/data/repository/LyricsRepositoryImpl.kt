@@ -19,6 +19,7 @@ import com.lostf1sh.pixelplayeross.data.model.hasRealWordTimings
 import com.lostf1sh.pixelplayeross.data.model.matchesTargetLanguageScript
 import com.lostf1sh.pixelplayeross.data.model.requiresNonLatinTargetScript
 import com.lostf1sh.pixelplayeross.data.model.resolveTargetLanguageCode
+import com.lostf1sh.pixelplayeross.data.network.gemini.GeminiTrackContext
 import com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient
 import com.lostf1sh.pixelplayeross.data.network.lyrics.LrcLibApiService
 import com.lostf1sh.pixelplayeross.data.network.lyrics.LrcLibResponse
@@ -177,6 +178,7 @@ class LyricsRepositoryImpl @Inject constructor(
         private const val NETWORK_RETRY_INITIAL_DELAY_MS = 500L
         private const val AUTO_REMOTE_TIMEOUT_MS = 2_000L
         private const val AUTO_SYNCED_HEDGE_MS = 500L
+        private const val PICKER_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000L
 
         private val BRACKETED_QUALIFIER_REGEX = Regex("""[\(\[\{\uFF08\uFF3B\uFF5B\u3010\u300E\u300C\u3014\u3008\u300A]([^)\]\}\uFF09\uFF3D\uFF5D\u3011\u300F\u300D\u3015\u3009\u300B]*)[\)\]\}\uFF09\uFF3D\uFF5D\u3011\u300F\u300D\u3015\u3009\u300B]""")
         private val FEATURE_QUALIFIER_REGEX = Regex("""\b(feat(?:uring)?|ft)\.?\b""", RegexOption.IGNORE_CASE)
@@ -237,10 +239,20 @@ class LyricsRepositoryImpl @Inject constructor(
         )
     }
 
+    private data class CachedPickerSearch(
+        val timestampMs: Long,
+        val responses: List<LrcLibResponse>
+    )
+
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val lyricsCache = LruCache<String, Lyrics>(MAX_LYRICS_CACHE_SIZE)
     private val manuallyResetSongIds = ConcurrentHashMap.newKeySet<String>()
+    private val pickerSearchCache = ConcurrentHashMap<String, CachedPickerSearch>()
+
+    init {
+        runCatching { externalLyricsClient?.warmUpAppleToken() }
+    }
 
     private val lastApiCalls = ConcurrentHashMap<String, Long>()
     private val apiCallCounts = ConcurrentHashMap<String, RateLimitWindow>()
@@ -307,9 +319,41 @@ class LyricsRepositoryImpl @Inject constructor(
         emptyList()
     }
 
+    private fun pickerSearchCacheKey(
+        mode: String,
+        title: String,
+        artist: String?,
+        durationMs: Long,
+        enabledProviders: Set<String>
+    ): String {
+        val normTitle = title.trim().lowercase(Locale.ROOT)
+        val normArtist = artist.orEmpty().trim().lowercase(Locale.ROOT)
+        val durationBucket = if (durationMs > 0L) (durationMs / 5_000L) else 0L
+        val providersKey = enabledProviders.sorted().joinToString(",")
+        return "$mode|$normTitle|$normArtist|$durationBucket|$providersKey"
+    }
+
+    private fun readPickerSearchCache(key: String): List<LrcLibResponse> {
+        val entry = pickerSearchCache[key] ?: return emptyList()
+        val ageMs = android.os.SystemClock.elapsedRealtime() - entry.timestampMs
+        if (ageMs in 0..PICKER_SEARCH_CACHE_TTL_MS) {
+            return entry.responses
+        }
+        pickerSearchCache.remove(key)
+        return emptyList()
+    }
+
+    private fun writePickerSearchCache(key: String, responses: List<LrcLibResponse>) {
+        if (responses.isEmpty()) return
+        pickerSearchCache[key] = CachedPickerSearch(
+            timestampMs = android.os.SystemClock.elapsedRealtime(),
+            responses = responses
+        )
+    }
+
     private suspend fun runSearchStrategiesMerged(
         strategies: List<RemoteSearchStrategy>,
-        timeoutMs: Long = 4_000L
+        timeoutMs: Long = 6_000L
     ): List<LrcLibResponse> = coroutineScope {
         if (strategies.isEmpty()) return@coroutineScope emptyList()
 
@@ -319,7 +363,8 @@ class LyricsRepositoryImpl @Inject constructor(
                 val responses = runCatching {
                     withNetworkRetry(
                         operationName = "lrclib_strategy:${strategy.name}",
-                        maxAttempts = 1
+                        maxAttempts = 2,
+                        initialDelayMs = 250L
                     ) {
                         strategy.request()
                     }
@@ -1620,8 +1665,10 @@ class LyricsRepositoryImpl @Inject constructor(
 
             val enabledProviders = resolveEnabledOnlineProviders()
             val useLrclib = ExternalLyricsProvidersClient.PROVIDER_ID_LRCLIB in enabledProviders
+            val cacheKey = pickerSearchCacheKey("song", cleanTitle, cleanArtist, song.duration, enabledProviders)
+            val cachedResponses = readPickerSearchCache(cacheKey)
 
-            val (lrclibResults, externalResults) = withTimeoutOrNull(6_000L) {
+            val (lrclibResults, externalResults) = withTimeoutOrNull(8_000L) {
                 coroutineScope {
                     val lrclibDeferred = async {
                         if (useLrclib) runSearchStrategiesMerged(strategies) else emptyList()
@@ -1641,8 +1688,11 @@ class LyricsRepositoryImpl @Inject constructor(
                 }
             } ?: (emptyList<LrcLibResponse>() to emptyList<LrcLibResponse>())
 
-            val uniqueResults = (lrclibResults + externalResults).distinctBy {
+            val uniqueResults = (lrclibResults + externalResults + cachedResponses).distinctBy {
                 "${it.providerName.orEmpty()}:${it.id}:${it.preferredLyricsContent()?.hashCode() ?: 0}"
+            }
+            if (uniqueResults.isNotEmpty()) {
+                writePickerSearchCache(cacheKey, uniqueResults)
             }
 
             if (uniqueResults.isNotEmpty()) {
@@ -1719,8 +1769,10 @@ class LyricsRepositoryImpl @Inject constructor(
 
             val enabledProviders = resolveEnabledOnlineProviders()
             val useLrclib = ExternalLyricsProvidersClient.PROVIDER_ID_LRCLIB in enabledProviders
+            val cacheKey = pickerSearchCacheKey("query", cleanTitle, cleanArtist, 0L, enabledProviders)
+            val cachedResponses = readPickerSearchCache(cacheKey)
 
-            val (lrclibResponses, externalResponses) = withTimeoutOrNull(6_000L) {
+            val (lrclibResponses, externalResponses) = withTimeoutOrNull(8_000L) {
                 coroutineScope {
                     val lrclibDeferred = async {
                         if (useLrclib) runSearchStrategiesMerged(strategies) else emptyList()
@@ -1740,8 +1792,11 @@ class LyricsRepositoryImpl @Inject constructor(
                 }
             } ?: (emptyList<LrcLibResponse>() to emptyList<LrcLibResponse>())
 
-            val responses = (lrclibResponses + externalResponses).distinctBy {
+            val responses = (lrclibResponses + externalResponses + cachedResponses).distinctBy {
                 "${it.providerName.orEmpty()}:${it.id}:${it.preferredLyricsContent()?.hashCode() ?: 0}"
+            }
+            if (responses.isNotEmpty()) {
+                writePickerSearchCache(cacheKey, responses)
             }
 
             if (responses.isEmpty()) {
@@ -1858,6 +1913,7 @@ class LyricsRepositoryImpl @Inject constructor(
     override suspend fun resetAllLyrics(): Unit = withContext(Dispatchers.IO) {
         LogUtils.d(this, "Resetting all lyrics")
         lyricsCache.evictAll()
+        pickerSearchCache.clear()
         lyricsDao.deleteAll()
         runCatching { musicDao?.resetAllLyrics() }
             .onFailure { Timber.tag(TAG).w(it, "Error resetting all SongEntity lyrics") }
@@ -2100,6 +2156,15 @@ class LyricsRepositoryImpl @Inject constructor(
 
             val resolvedTargetLanguage = targetLanguage.ifBlank { getDefaultTargetLanguage() }
             val preferredModel = GeminiLyricsClient.normalizeModelName(userPreferencesRepository.geminiModelFlow.first())
+            val sendAudio = runCatching { userPreferencesRepository.geminiLyricsSendAudioFlow.first() }
+                .getOrDefault(false)
+            val trackContext = GeminiTrackContext(
+                title = song.title,
+                artist = song.displayArtist,
+                album = song.album,
+                audioFilePath = song.path.takeIf { it.isNotBlank() },
+                mimeType = song.mimeType
+            )
             val songIdentifier = song.id.ifBlank { song.contentUriString.ifBlank { song.path } }
             val trackKey = getGeminiLanguageTrackKey(songIdentifier, resolvedTargetLanguage)
 
@@ -2109,7 +2174,9 @@ class LyricsRepositoryImpl @Inject constructor(
                     lines = nonBlankEntries.map { it.value },
                     apiKey = apiKey,
                     targetLanguage = resolvedTargetLanguage,
-                    preferredModel = preferredModel
+                    preferredModel = preferredModel,
+                    trackContext = trackContext,
+                    sendAudio = sendAudio
                 )
                 if (result.isFailure) {
                     val ex = result.exceptionOrNull() ?: IOException("Gemini translation failed")
@@ -2471,6 +2538,7 @@ class LyricsRepositoryImpl @Inject constructor(
     override fun clearCache() {
         LogUtils.d(this, "Clearing lyrics in-memory cache")
         lyricsCache.evictAll()
+        pickerSearchCache.clear()
     }
 
     override fun getCachedLyrics(song: Song): Lyrics? {

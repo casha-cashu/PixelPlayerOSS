@@ -134,7 +134,7 @@
     <string name="playlist_share_failed">Share failed: %1$s</string>
     <string name="playlist_none_to_export">No playlists to export</string>
     <string name="playlist_export_failed">Export failed: %1$s</string>
-    <string name="playlist_export_folder_display" translatable="false">Music/PixelPlayerOSS Exports</string>
+    <string name="playlist_export_folder_display" translatable="false">Music/PixelPlayerExtended Exports</string>
     <string name="error_unknown">Unknown error</string>
 
 
@@ -331,6 +331,8 @@
     <string name="save">Save</string>
     <string name="setcat_gemini_model_title">Gemini Model</string>
     <string name="setcat_gemini_model_subtitle">Choose AI model for lyrics translation and romanization</string>
+    <string name="setcat_gemini_send_audio_title">Send track audio to AI</string>
+    <string name="setcat_gemini_send_audio_subtitle">Lets Gemini listen to tempo and vocals for better singable translations (uploads song file, uses more data &amp; tokens)</string>
     <string name="dialog_gemini_model_title">Select Gemini Model</string>
     <string name="dialog_gemini_model_custom_hint">Or enter custom model name…</string>
     <string name="gemini_model_fastest">Fastest</string>

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.RadioButton
@@ -338,6 +339,17 @@ fun LyricsSettingsScreen(
                         onClick = {
                             showGeminiModelDialog = true
                         }
+                    )
+
+                    SwitchSettingItem(
+                        title = stringResource(R.string.setcat_gemini_send_audio_title),
+                        subtitle = stringResource(R.string.setcat_gemini_send_audio_subtitle),
+                        checked = uiState.geminiLyricsSendAudio,
+                        onCheckedChange = settingsViewModel::setGeminiLyricsSendAudio,
+                        leadingIcon = {
+                            Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.secondary)
+                        },
+                        modifier = Modifier.settingHighlight("item_gemini_send_audio", highlightKey)
                     )
                 }
             }

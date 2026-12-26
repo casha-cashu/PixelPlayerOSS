@@ -67,7 +67,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
         private const val MAX_DURATION_DIFF_SEC = 5.0
         private const val MAX_APPLE_CANDIDATES = 2
         private const val AUTO_PROVIDER_BATCH_TIMEOUT_MS = 1_800L
-        private const val PICKER_PROVIDER_BATCH_TIMEOUT_MS = 4_500L
+        private const val PICKER_PROVIDER_BATCH_TIMEOUT_MS = 6_500L
         private const val SYNCED_HEDGE_WAIT_MS = 450L
 
         const val PROVIDER_ID_LRCLIB = "lrclib"
@@ -98,9 +98,9 @@ class ExternalLyricsProvidersClient @Inject constructor(
 
     private val client: OkHttpClient by lazy {
         okHttpClient.newBuilder()
-            .connectTimeout(2_500, TimeUnit.MILLISECONDS)
-            .readTimeout(3_500, TimeUnit.MILLISECONDS)
-            .callTimeout(4_500, TimeUnit.MILLISECONDS)
+            .connectTimeout(3_000, TimeUnit.MILLISECONDS)
+            .readTimeout(5_000, TimeUnit.MILLISECONDS)
+            .callTimeout(6_000, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -119,6 +119,14 @@ class ExternalLyricsProvidersClient @Inject constructor(
     @Volatile
     private var appleTokenWarmupStarted: Boolean = false
     private val appleTokenMutex = Mutex()
+
+    fun warmUpAppleToken() {
+        if (cachedAppleToken != null || appleTokenWarmupStarted) return
+        appleTokenWarmupStarted = true
+        warmupScope.launch {
+            runCatching { getAppleToken(forceRefresh = false, allowNetworkFetch = true) }
+        }
+    }
 
     internal data class CleanQuery(
         val title: String,

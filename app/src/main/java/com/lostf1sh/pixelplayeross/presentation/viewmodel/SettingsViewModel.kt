@@ -140,6 +140,7 @@ data class SettingsUiState(
     val geminiApiKey: String? = null,
     val geminiLyricsEnabled: Boolean = false,
     val geminiModel: String = com.lostf1sh.pixelplayeross.data.network.gemini.GeminiLyricsClient.DEFAULT_MODEL,
+    val geminiLyricsSendAudio: Boolean = false,
     val enabledOnlineLyricsProviders: Set<String> =
         com.lostf1sh.pixelplayeross.data.network.lyrics.ExternalLyricsProvidersClient.DEFAULT_ENABLED_PROVIDER_IDS
 )
@@ -296,6 +297,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             userPreferencesRepository.geminiModelFlow.collect { model ->
                 _uiState.update { it.copy(geminiModel = model) }
+            }
+        }
+
+        viewModelScope.launch {
+            userPreferencesRepository.geminiLyricsSendAudioFlow.collect { enabled ->
+                _uiState.update { it.copy(geminiLyricsSendAudio = enabled) }
             }
         }
 
@@ -897,6 +904,12 @@ class SettingsViewModel @Inject constructor(
     fun setGeminiModel(model: String) {
         viewModelScope.launch {
             userPreferencesRepository.setGeminiModel(model)
+        }
+    }
+
+    fun setGeminiLyricsSendAudio(enabled: Boolean) {
+        viewModelScope.launch {
+            userPreferencesRepository.setGeminiLyricsSendAudio(enabled)
         }
     }
 

@@ -2,7 +2,9 @@ package com.lostf1sh.pixelplayeross.data.network.gemini
 
 import com.google.gson.Gson
 import com.lostf1sh.pixelplayeross.data.model.GeminiLyricItem
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -224,5 +226,104 @@ class GeminiLyricsClientTest {
         assertNotNull(client.validateParsedItems(lines, untranslated, targetLanguage = "Russian"))
         assertNotNull(client.validateParsedItems(lines, englishEcho, targetLanguage = "Russian"))
         assertNull(client.validateParsedItems(lines, translated, targetLanguage = "Russian"))
+    }
+
+    @Test
+    fun buildPrompt_includesTrackContextAudioNoteAndSingableInstructions() {
+        val prompt = client.buildPrompt(
+            lines = listOf("Bling-Bang-Bang-Born"),
+            targetLanguage = "Russian",
+            trackContext = GeminiTrackContext(title = "Bling-Bang-Bang-Born", artist = "Creepy Nuts", album = "Single"),
+            hasAudioAttached = true
+        )
+
+        assertTrue(prompt.contains("Title: Bling-Bang-Bang-Born"))
+        assertTrue(prompt.contains("Artist: Creepy Nuts"))
+        assertTrue(prompt.contains("Album: Single"))
+        assertTrue(prompt.contains("SINGABLE"))
+        assertTrue(prompt.contains("syllable count"))
+        assertTrue(prompt.contains("audio track is attached"))
+        assertTrue(prompt.contains("Google Search"))
+    }
+
+    @Test
+    fun buildRequestJson_includesGoogleSearchThinkingLevelAndInlineAudio() {
+        val hydrogenJson = client.buildRequestJson(
+            promptText = "Translate",
+            model = "gemini-4-hydrogen",
+            audioPart = mapOf("inline_data" to mapOf("mime_type" to "audio/flac", "data" to "AAAA"))
+        )
+        assertTrue(hydrogenJson.contains("google_search"))
+        assertTrue(hydrogenJson.contains("\"thinkingLevel\":\"medium\""))
+        assertFalse(hydrogenJson.contains("\"thinkingLevel\":\"minimal\""))
+        assertTrue(hydrogenJson.contains("inline_data"))
+        assertTrue(hydrogenJson.contains("audio/flac"))
+
+        val heliumJson = client.buildRequestJson(
+            promptText = "Translate",
+            model = "gemini-helium"
+        )
+        assertTrue(heliumJson.contains("google_search"))
+        assertTrue(heliumJson.contains("\"thinkingLevel\":\"low\""))
+
+        val flash38Json = client.buildRequestJson(
+            promptText = "Translate",
+            model = "gemini-3.8-flash"
+        )
+        assertTrue(flash38Json.contains("\"thinkingLevel\":\"medium\""))
+    }
+
+    @Test
+    fun translateAndRomanize_retriesWithoutJsonMimeTypeOnHttp400WithGoogleSearch() {
+        val seenBodies = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                seenBodies.add(buf.readUtf8())
+                if (seenBodies.size == 1) {
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(400)
+                        .message("Bad Request")
+                        .body(
+                            """{"error":{"message":"response_mime_type unsupported with google_search","status":"INVALID_ARGUMENT"}}"""
+                                .toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                } else {
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """{"candidates":[{"content":{"parts":[{"text":"```json\n[{\"original\":\"Hello\",\"romanized\":\"Hello\",\"translated\":\"Привет\"}]\n```"}]}}]}"""
+                                .toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                }
+            }
+            .build()
+        val testClient = GeminiLyricsClient(mockHttp, gson)
+
+        val result = kotlinx.coroutines.runBlocking {
+            testClient.translateAndRomanize(
+                lines = listOf("Hello"),
+                apiKey = "fake-key",
+                targetLanguage = "Russian",
+                preferredModel = "gemini-4-hydrogen"
+            )
+        }
+
+        assertTrue(result.isSuccess)
+        assertEquals("Привет", result.getOrThrow().single().translated)
+        assertEquals(2, seenBodies.size)
+        assertTrue(seenBodies[0].contains("google_search"))
+        assertTrue(seenBodies[0].contains("responseMimeType"))
+        assertTrue(seenBodies[1].contains("google_search"))
+        assertFalse(seenBodies[1].contains("responseMimeType"))
     }
 }

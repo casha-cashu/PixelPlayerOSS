@@ -21,6 +21,31 @@ enum class UpdateChannel(val storageKey: String) {
     }
 }
 
+/** `1.0.0` stable tag published on GitHub Releases. */
+data class StableVersion(
+    val major: Int,
+    val minor: Int,
+    val patch: Int,
+) : Comparable<StableVersion> {
+
+    override fun compareTo(other: StableVersion): Int = compareValuesBy(
+        this, other, StableVersion::major, StableVersion::minor, StableVersion::patch
+    )
+
+    companion object {
+        private val PATTERN = Regex("""^v?(\d+)\.(\d+)\.(\d+)$""")
+
+        fun parse(value: String): StableVersion? {
+            val groups = PATTERN.matchEntire(value.trim())?.groupValues ?: return null
+            return StableVersion(
+                major = groups[1].toIntOrNull() ?: return null,
+                minor = groups[2].toIntOrNull() ?: return null,
+                patch = groups[3].toIntOrNull() ?: return null,
+            )
+        }
+    }
+}
+
 /** `0.3.0-alpha.16` as published by the alpha-release workflow. */
 data class AlphaVersion(
     val major: Int,
@@ -62,7 +87,20 @@ data class AppRelease(
 /** Whether [release] is newer than the running build, assuming both are on the same channel. */
 internal fun AppRelease.isNewerThan(installedVersionName: String, installedVersionCode: Long): Boolean =
     when (channel) {
-        UpdateChannel.STABLE -> (versionCode ?: 0L) > installedVersionCode
+        UpdateChannel.STABLE -> {
+            if (versionCode != null) {
+                versionCode > installedVersionCode
+            } else {
+                val candidate = StableVersion.parse(versionName) ?: return false
+                val installed = StableVersion.parse(installedVersionName)
+                if (installed != null) {
+                    candidate > installed
+                } else {
+                    val base = StableVersion.parse(installedVersionName.substringBefore('-'))
+                    if (base != null) candidate >= base else true
+                }
+            }
+        }
         UpdateChannel.ALPHA -> {
             val candidate = AlphaVersion.parse(versionName) ?: return false
             // PR and other CI builds share the alpha signing key but have no alpha number;

@@ -299,10 +299,10 @@
     <string name="updates_installed_version">Установлена: %1$s</string>
     <string name="updates_channel_stable">Стабильный</string>
     <string name="updates_channel_alpha">Альфа</string>
-    <string name="updates_channel_stable_source">Стабильный · F-Droid</string>
+    <string name="updates_channel_stable_source">Стабильный · GitHub</string>
     <string name="updates_channel_alpha_source">Альфа · GitHub</string>
     <string name="updates_channel_title">Канал выпуска</string>
-    <string name="updates_channel_stable_description">Проверенные выпуски, собранные и подписанные F-Droid.</string>
+    <string name="updates_channel_stable_description">Проверенные стабильные выпуски, опубликованные на GitHub Releases.</string>
     <string name="updates_channel_alpha_description">Сборка для каждого принятого изменения, публикуется на GitHub. Возможны шероховатости.</string>
     <string name="updates_auto_check_title">Проверять автоматически</string>
     <string name="updates_auto_check_subtitle">Искать обновления раз в день и уведомлять, когда появится новая версия.</string>
@@ -314,7 +314,7 @@
     <string name="updates_status_reinstall_signature">Версию %1$s нельзя установить поверх этой сборки: она подписана другим ключом или имеет другое имя пакета (например, это отладочная сборка).</string>
     <string name="updates_status_downloading">Скачивание %1$s…</string>
     <string name="updates_status_downloading_progress">Скачивание %1$s… %2$d%%</string>
-    <string name="updates_status_permission">Разрешите PixelPlayerOSS устанавливать приложения, чтобы завершить обновление до %1$s.</string>
+    <string name="updates_status_permission">Разрешите PixelPlayer Extended устанавливать приложения, чтобы завершить обновление до %1$s.</string>
     <string name="updates_status_confirm">Подтвердите установку %1$s в системном окне.</string>
     <string name="updates_status_installing">Установка %1$s…</string>
     <string name="updates_error_check">Не удалось связаться с сервером обновлений. Проверьте подключение и повторите попытку.</string>
@@ -333,9 +333,9 @@
     <string name="updates_action_switch">Как переключиться</string>
     <string name="updates_action_dismiss">Закрыть</string>
     <string name="updates_switch_dialog_title">Требуется переустановка</string>
-    <string name="updates_switch_dialog_body">Стабильные сборки выходят в F-Droid, а альфа-сборки — на GitHub. Они подписаны разными ключами, поэтому Android не может обновить одну сборку другой. При удалении данные приложения стираются, поэтому сначала создайте резервную копию.</string>
+    <string name="updates_switch_dialog_body">Эта сборка подписана другим ключом, поэтому Android не может обновить её поверх установленной. При удалении данные приложения стираются, поэтому сначала создайте резервную копию.</string>
     <string name="updates_switch_step_backup">1. Создайте резервную копию и сохраните файл вне приложения.</string>
-    <string name="updates_switch_step_download_stable">2. Установите F-Droid, если его нет, и откройте в нём PixelPlayerOSS.</string>
+    <string name="updates_switch_step_download_stable">2. Скачайте APK версии %1$s с GitHub Releases.</string>
     <string name="updates_switch_step_download_alpha">2. Скачайте APK версии %1$s.</string>
     <string name="updates_switch_step_uninstall">3. Удалите это приложение, установите новую сборку и восстановите резервную копию.</string>
     <string name="updates_switch_action_backup">Создать копию</string>
@@ -345,8 +345,8 @@
     <string name="updates_switch_action_close">Закрыть</string>
     <string name="updates_notification_channel">Обновления приложения</string>
     <string name="updates_notification_title">Доступно обновление</string>
-    <string name="updates_notification_text">PixelPlayerOSS %1$s готов к установке.</string>
-    <string name="updates_notification_confirm_title">Завершите обновление PixelPlayerOSS</string>
+    <string name="updates_notification_text">PixelPlayer Extended %1$s готов к установке.</string>
+    <string name="updates_notification_confirm_title">Завершите обновление PixelPlayer Extended</string>
     <string name="updates_notification_confirm_text">Нажмите, чтобы подтвердить установку.</string>
     <string name="setcat_m3u_sync_section">Синхронизация плейлистов</string>
     <string name="setcat_m3u_sync_title">Автоматическая синхронизация M3U</string>
@@ -375,4 +375,10 @@
     <string name="playback_speed_custom_supporting">От %1$s× до %2$s×, не более двух знаков после запятой</string>
     <string name="playback_speed_custom_error">Введите скорость от %1$s× до %2$s×</string>
     <string name="playback_speed_multiplier_suffix">×</string>
+    <string name="setcat_min_tracks_per_artist">Минимум треков у исполнителя</string>
+    <string name="setcat_system_font_title">Системный шрифт</string>
+    <string name="setcat_system_font_subtitle">Использовать стандартный шрифт Android вместо округлого шрифта PixelPlayer.</string>
+    <string name="setcat_interface_scale_title">Масштаб интерфейса</string>
+    <string name="setcat_interface_scale_subtitle">Изменить размер элементов интерфейса без смены системных настроек экрана.</string>
+    <string name="setcat_interface_scale_percent">%1$d%%</string>
 </resources>

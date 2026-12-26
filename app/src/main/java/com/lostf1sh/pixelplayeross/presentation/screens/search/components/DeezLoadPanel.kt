@@ -510,6 +510,7 @@ private fun TelegramAuthCard(
     viewModel: DeezLoadViewModel
 ) {
     val context = LocalContext.current
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
     var apiIdInput by rememberSaveable { mutableStateOf("") }
     var apiHashInput by rememberSaveable { mutableStateOf("") }
     var phoneInput by rememberSaveable { mutableStateOf("") }
@@ -531,6 +532,14 @@ private fun TelegramAuthCard(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
+
+            if (!authError.isNullOrBlank()) {
+                Text(
+                    text = authError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
 
             when (authState) {
                 is TelegramAuthState.NeedsCredentials -> {

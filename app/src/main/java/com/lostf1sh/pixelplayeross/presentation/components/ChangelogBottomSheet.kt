@@ -90,7 +90,7 @@ fun ChangelogBottomSheet(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val changelogUrl = "https://github.com/lostf1sh/PixelPlayerOSS"
+    val changelogUrl = "https://github.com/casha-cashu/PixelPlayerExtended/releases"
     val changelog = changelogVersions()
 
     val fabCornerRadius = 16.dp

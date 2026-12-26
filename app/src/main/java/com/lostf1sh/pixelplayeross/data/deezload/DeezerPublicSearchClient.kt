@@ -20,10 +20,20 @@ class DeezerPublicSearchClient @Inject constructor(
         private const val TAG = "DeezerPublicSearch"
         private const val DEEZER_API_BASE = "https://api.deezer.com"
         private val SUPPORTED_URL_REGEX = Regex(
-            """https?://(?:(?:www|open|link|deezer\.page)\S*(?:deezer\.com|deezer\.page\.link|spotify\.com|spotify\.link)\S*)""",
+            """https?://(?:[a-z0-9-]+\.)*(?:deezer\.com|deezer\.page\.link|dzr\.page\.link|spotify\.com|spotify\.link|spotify\.app\.link)/\S+""",
             RegexOption.IGNORE_CASE
         )
+        private val TRAILING_URL_PUNCTUATION = charArrayOf('.', ',', ';', ')', ']', '"', '\'')
     }
+
+    private fun JSONObject.optCleanString(key: String): String {
+        if (isNull(key)) return ""
+        val value = optString(key, "").trim()
+        return if (value.equals("null", ignoreCase = true)) "" else value
+    }
+
+    private fun normalizeMatchedUrl(raw: String): String =
+        raw.trim().trimEnd(*TRAILING_URL_PUNCTUATION)
 
     private val client: OkHttpClient by lazy {
         okHttpClient.newBuilder()
@@ -76,14 +86,14 @@ class DeezerPublicSearchClient @Inject constructor(
             val obj = data.optJSONObject(i) ?: continue
             val item = when (kind) {
                 DeezLoadSearchKind.TRACK -> {
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val title = obj.optString("title").ifBlank { continue }
-                    val artist = obj.optJSONObject("artist")?.optString("name").orEmpty()
+                    val id = obj.optCleanString("id").takeIf { it.isNotBlank() } ?: continue
+                    val title = obj.optCleanString("title").ifBlank { continue }
+                    val artist = obj.optJSONObject("artist")?.optCleanString("name").orEmpty()
                     val albumObj = obj.optJSONObject("album")
-                    val album = albumObj?.optString("title").orEmpty()
-                    val cover = albumObj?.optString("cover_medium")?.takeIf { it.isNotBlank() }
-                        ?: albumObj?.optString("cover")?.takeIf { it.isNotBlank() }
-                    val link = obj.optString("link").ifBlank { "https://www.deezer.com/track/$id" }
+                    val album = albumObj?.optCleanString("title").orEmpty()
+                    val cover = albumObj?.optCleanString("cover_medium")?.takeIf { it.isNotBlank() }
+                        ?: albumObj?.optCleanString("cover")?.takeIf { it.isNotBlank() }
+                    val link = obj.optCleanString("link").ifBlank { "https://www.deezer.com/track/$id" }
                     val subtitle = listOfNotNull(
                         artist.takeIf { it.isNotBlank() },
                         album.takeIf { it.isNotBlank() }
@@ -100,13 +110,13 @@ class DeezerPublicSearchClient @Inject constructor(
                 }
 
                 DeezLoadSearchKind.ALBUM -> {
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val title = obj.optString("title").ifBlank { continue }
-                    val artist = obj.optJSONObject("artist")?.optString("name").orEmpty()
+                    val id = obj.optCleanString("id").takeIf { it.isNotBlank() } ?: continue
+                    val title = obj.optCleanString("title").ifBlank { continue }
+                    val artist = obj.optJSONObject("artist")?.optCleanString("name").orEmpty()
                     val nbTracks = obj.optInt("nb_tracks", 0)
-                    val cover = obj.optString("cover_medium").takeIf { it.isNotBlank() }
-                        ?: obj.optString("cover").takeIf { it.isNotBlank() }
-                    val link = obj.optString("link").ifBlank { "https://www.deezer.com/album/$id" }
+                    val cover = obj.optCleanString("cover_medium").takeIf { it.isNotBlank() }
+                        ?: obj.optCleanString("cover").takeIf { it.isNotBlank() }
+                    val link = obj.optCleanString("link").ifBlank { "https://www.deezer.com/album/$id" }
                     val subtitle = buildList {
                         if (artist.isNotBlank()) add(artist)
                         if (nbTracks > 0) add("$nbTracks tracks")
@@ -123,13 +133,13 @@ class DeezerPublicSearchClient @Inject constructor(
                 }
 
                 DeezLoadSearchKind.PLAYLIST -> {
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val title = obj.optString("title").ifBlank { continue }
-                    val user = obj.optJSONObject("user")?.optString("name").orEmpty()
+                    val id = obj.optCleanString("id").takeIf { it.isNotBlank() } ?: continue
+                    val title = obj.optCleanString("title").ifBlank { continue }
+                    val user = obj.optJSONObject("user")?.optCleanString("name").orEmpty()
                     val nbTracks = obj.optInt("nb_tracks", 0)
-                    val cover = obj.optString("picture_medium").takeIf { it.isNotBlank() }
-                        ?: obj.optString("picture").takeIf { it.isNotBlank() }
-                    val link = obj.optString("link").ifBlank { "https://www.deezer.com/playlist/$id" }
+                    val cover = obj.optCleanString("picture_medium").takeIf { it.isNotBlank() }
+                        ?: obj.optCleanString("picture").takeIf { it.isNotBlank() }
+                    val link = obj.optCleanString("link").ifBlank { "https://www.deezer.com/playlist/$id" }
                     val subtitle = buildList {
                         if (user.isNotBlank()) add(user)
                         if (nbTracks > 0) add("$nbTracks tracks")
@@ -146,13 +156,13 @@ class DeezerPublicSearchClient @Inject constructor(
                 }
 
                 DeezLoadSearchKind.ARTIST -> {
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val name = obj.optString("name").ifBlank { continue }
+                    val id = obj.optCleanString("id").takeIf { it.isNotBlank() } ?: continue
+                    val name = obj.optCleanString("name").ifBlank { continue }
                     val nbFan = obj.optInt("nb_fan", 0)
                     val nbAlbum = obj.optInt("nb_album", 0)
-                    val cover = obj.optString("picture_medium").takeIf { it.isNotBlank() }
-                        ?: obj.optString("picture").takeIf { it.isNotBlank() }
-                    val link = obj.optString("link").ifBlank { "https://www.deezer.com/artist/$id" }
+                    val cover = obj.optCleanString("picture_medium").takeIf { it.isNotBlank() }
+                        ?: obj.optCleanString("picture").takeIf { it.isNotBlank() }
+                    val link = obj.optCleanString("link").ifBlank { "https://www.deezer.com/artist/$id" }
                     val subtitle = buildList {
                         if (nbAlbum > 0) add("$nbAlbum albums")
                         if (nbFan > 0) add("$nbFan fans")
@@ -177,7 +187,10 @@ class DeezerPublicSearchClient @Inject constructor(
      * Each returned Pair is `(rawOrResolvedInput, isDirectSupportedUrl)`.
      */
     fun parseBulkEntries(rawText: String): List<Pair<String, Boolean>> {
-        val urlsFromText = SUPPORTED_URL_REGEX.findAll(rawText).map { it.value.trim() }.toList()
+        val urlsFromText = SUPPORTED_URL_REGEX.findAll(rawText)
+            .map { normalizeMatchedUrl(it.value) }
+            .filter { it.isNotBlank() }
+            .toList()
         if (urlsFromText.isNotEmpty() && rawText.lines().all { line ->
                 val trimmed = line.trim()
                 trimmed.isEmpty() || SUPPORTED_URL_REGEX.containsMatchIn(trimmed)
@@ -192,7 +205,10 @@ class DeezerPublicSearchClient @Inject constructor(
         for (rawLine in rawText.lines()) {
             val line = rawLine.trim()
             if (line.isBlank()) continue
-            val lineUrls = SUPPORTED_URL_REGEX.findAll(line).map { it.value.trim() }.toList()
+            val lineUrls = SUPPORTED_URL_REGEX.findAll(line)
+                .map { normalizeMatchedUrl(it.value) }
+                .filter { it.isNotBlank() }
+                .toList()
             if (lineUrls.isNotEmpty()) {
                 for (u in lineUrls) {
                     if (seen.add(u)) entries.add(u to true)

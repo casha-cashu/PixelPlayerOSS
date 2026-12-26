@@ -11,11 +11,13 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -180,16 +182,17 @@ class DeezLoadMediaSaver @Inject constructor(
     private suspend fun scanPaths(paths: List<String>) {
         val diskPaths = paths.filter { it.startsWith("/") }
         if (diskPaths.isEmpty()) return
-        suspendCancellableCoroutine { cont ->
-            var remaining = diskPaths.size
-            MediaScannerConnection.scanFile(
-                context,
-                diskPaths.toTypedArray(),
-                null
-            ) { _, _ ->
-                remaining--
-                if (remaining <= 0 && cont.isActive) {
-                    cont.resume(Unit)
+        withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine { cont ->
+                val remaining = AtomicInteger(diskPaths.size)
+                MediaScannerConnection.scanFile(
+                    context,
+                    diskPaths.toTypedArray(),
+                    null
+                ) { _, _ ->
+                    if (remaining.decrementAndGet() <= 0 && cont.isActive) {
+                        cont.resume(Unit)
+                    }
                 }
             }
         }

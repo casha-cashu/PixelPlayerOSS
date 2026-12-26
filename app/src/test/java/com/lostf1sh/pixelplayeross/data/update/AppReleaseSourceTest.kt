@@ -2,27 +2,70 @@ package com.lostf1sh.pixelplayeross.data.update
 
 import com.google.common.truth.Truth.assertThat
 import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.jupiter.api.Test
 
 class AppReleaseSourceTest {
 
-    private val packageName = "com.lostf1sh.pixelplayeross"
-
     @Test
-    fun `fdroid release uses the suggested version rather than the newest listed`() {
-        val json = JSONObject(
-            """
-            {"packageName":"$packageName","suggestedVersionCode":3,
-             "packages":[{"versionName":"0.4.0","versionCode":4},{"versionName":"0.3.0","versionCode":3}]}
-            """
+    fun `newest stable is picked by semver even when listed later`() {
+        val releases = JSONArray(
+            listOf(
+                release("v0.9.0", prerelease = false),
+                release("v1.0.2", prerelease = false),
+                release("v1.0.1", prerelease = false),
+            ).joinToString(prefix = "[", postfix = "]")
         )
 
-        val release = AppReleaseSource.parseFdroidPackage(json, packageName)!!
+        val latest = AppReleaseSource.parseLatestStable(releases, listOf("arm64-v8a"))!!
 
-        assertThat(release.versionName).isEqualTo("0.3.0")
-        assertThat(release.versionCode).isEqualTo(3L)
-        assertThat(release.apkUrl).isEqualTo("https://f-droid.org/repo/${packageName}_3.apk")
+        assertThat(latest.channel).isEqualTo(UpdateChannel.STABLE)
+        assertThat(latest.versionName).isEqualTo("1.0.2")
+        assertThat(latest.versionCode).isNull()
+        assertThat(latest.apkUrl).endsWith("/PixelPlayerExtended-1.0.2-arm64-v8a.apk")
+    }
+
+    @Test
+    fun `stable lookup ignores prereleases, drafts, and incompatible ABIs`() {
+        val releases = JSONArray(
+            listOf(
+                release("v2.0.0", prerelease = false, draft = true),
+                release("v1.5.0-alpha.1", prerelease = true),
+                release("v1.4.0", prerelease = false, abis = listOf("x86_64")),
+                release("v1.2.0", prerelease = false),
+            ).joinToString(prefix = "[", postfix = "]")
+        )
+
+        assertThat(AppReleaseSource.parseLatestStable(releases, listOf("arm64-v8a"))!!.versionName)
+            .isEqualTo("1.2.0")
+        assertThat(AppReleaseSource.parseLatestStable(releases, listOf("x86"))).isNull()
+    }
+
+    @Test
+    fun `stable asset also matches default gradle release naming`() {
+        val releases = JSONArray(
+            """[{"tag_name":"v1.0.0","prerelease":false,"draft":false,
+                 "html_url":"https://github.com/casha-cashu/PixelPlayerExtended/releases/tag/v1.0.0",
+                 "assets":[{"name":"app-arm64-v8a-release.apk","size":60000000,
+                   "browser_download_url":"https://github.com/casha-cashu/PixelPlayerExtended/releases/download/v1.0.0/app-arm64-v8a-release.apk"}]}]"""
+        )
+
+        val latest = AppReleaseSource.parseLatestStable(releases, listOf("arm64-v8a"))!!
+
+        assertThat(latest.apkUrl).endsWith("/app-arm64-v8a-release.apk")
+    }
+
+    @Test
+    fun `stable versions compare numerically and upgrade prereleases`() {
+        val v100 = stableRelease("1.0.0")
+        val v1010 = stableRelease("1.0.10")
+        val v102 = stableRelease("1.0.2")
+
+        assertThat(v1010.isNewerThan("1.0.2", installedVersionCode = 1)).isTrue()
+        assertThat(v102.isNewerThan("1.0.10", installedVersionCode = 1)).isFalse()
+        assertThat(v100.isNewerThan("1.0.0", installedVersionCode = 1)).isFalse()
+        assertThat(v100.isNewerThan("1.0.0-alpha.5", installedVersionCode = 1)).isTrue()
+        assertThat(v100.isNewerThan("2.0.0-alpha.1", installedVersionCode = 1)).isFalse()
+        assertThat(v100.isNewerThan("0.9.9-alpha.9", installedVersionCode = 1)).isTrue()
     }
 
     @Test
@@ -38,7 +81,7 @@ class AppReleaseSourceTest {
         val latest = AppReleaseSource.parseLatestAlpha(releases, listOf("arm64-v8a"))!!
 
         assertThat(latest.versionName).isEqualTo("0.3.0-alpha.16")
-        assertThat(latest.apkUrl).endsWith("/PixelPlayerOSS-0.3.0-alpha.16-arm64-v8a.apk")
+        assertThat(latest.apkUrl).endsWith("/PixelPlayerExtended-0.3.0-alpha.16-arm64-v8a.apk")
     }
 
     @Test
@@ -51,7 +94,7 @@ class AppReleaseSourceTest {
     }
 
     @Test
-    fun `drafts, stable tags and releases without a matching APK are not offered`() {
+    fun `drafts, stable tags and releases without a matching APK are not offered as alpha`() {
         val releases = JSONArray(
             listOf(
                 release("v0.3.0-alpha.20", draft = true),
@@ -83,10 +126,19 @@ class AppReleaseSourceTest {
 
     @Test
     fun `installed channel follows the version name published by each pipeline`() {
-        assertThat(UpdateChannel.ofVersionName("0.3.0")).isEqualTo(UpdateChannel.STABLE)
+        assertThat(UpdateChannel.ofVersionName("1.0.0")).isEqualTo(UpdateChannel.STABLE)
         assertThat(UpdateChannel.ofVersionName("0.3.0-alpha.16")).isEqualTo(UpdateChannel.ALPHA)
         assertThat(UpdateChannel.ofVersionName("0.3.0-pr.137.ba94188")).isEqualTo(UpdateChannel.ALPHA)
     }
+
+    private fun stableRelease(versionName: String) = AppRelease(
+        channel = UpdateChannel.STABLE,
+        versionName = versionName,
+        versionCode = null,
+        apkUrl = "https://example.invalid/app.apk",
+        apkSizeBytes = null,
+        pageUrl = "https://example.invalid",
+    )
 
     private fun alphaRelease(versionName: String) = AppRelease(
         channel = UpdateChannel.ALPHA,
@@ -105,10 +157,10 @@ class AppReleaseSourceTest {
     ): String {
         val name = tag.removePrefix("v")
         val assets = abis.joinToString(prefix = "[", postfix = "]") { abi ->
-            """{"name":"PixelPlayerOSS-$name-$abi.apk","size":37082259,
-               "browser_download_url":"https://github.com/PixelPlayerHQ/PixelPlayerOSS/releases/download/$tag/PixelPlayerOSS-$name-$abi.apk"}"""
+            """{"name":"PixelPlayerExtended-$name-$abi.apk","size":60000000,
+               "browser_download_url":"https://github.com/casha-cashu/PixelPlayerExtended/releases/download/$tag/PixelPlayerExtended-$name-$abi.apk"}"""
         }
         return """{"tag_name":"$tag","prerelease":$prerelease,"draft":$draft,
-                   "html_url":"https://github.com/PixelPlayerHQ/PixelPlayerOSS/releases/tag/$tag","assets":$assets}"""
+                   "html_url":"https://github.com/casha-cashu/PixelPlayerExtended/releases/tag/$tag","assets":$assets}"""
     }
 }

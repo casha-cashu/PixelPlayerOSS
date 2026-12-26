@@ -363,14 +363,14 @@
     <string name="presentation_batch_g_topbar_build_stable">Стабильная</string>
     <string name="presentation_batch_g_topbar_cd_changelog">Список изменений</string>
     <string name="presentation_batch_g_yes">Да</string>
-    <string name="presentation_batch_g_artist_info_body">PixelPlayerOSS разделяет теги исполнителей по символам-разделителям (/, ;, &amp;) и по словам-разделителям (feat., ft., vs., x). Слова-разделители сопоставляются без учёта регистра.
+    <string name="presentation_batch_g_artist_info_body">PixelPlayer Extended разделяет теги исполнителей по символам-разделителям (/, ;, &amp;) и по словам-разделителям (feat., ft., vs., x). Слова-разделители сопоставляются без учёта регистра.
 
 «Извлекать исполнителей из названия» находит шаблоны вида (feat. Artist) в названиях треков.
 
 Обратную косую черту (\) можно использовать для экранирования символов-разделителей.</string>
-    <string name="presentation_batch_g_beta_sheet_welcome_title">Добро пожаловать в PixelPlayerOSS %1$s</string>
-    <string name="presentation_batch_g_beta_sheet_before_2">Обновитесь до последней версии PixelPlayerOSS и убедитесь, что проблема сохраняется.</string>
-    <string name="presentation_batch_g_beta_sheet_env_version">Версия PixelPlayerOSS:</string>
+    <string name="presentation_batch_g_beta_sheet_welcome_title">Добро пожаловать в PixelPlayer Extended %1$s</string>
+    <string name="presentation_batch_g_beta_sheet_before_2">Обновитесь до последней версии PixelPlayer Extended и убедитесь, что проблема сохраняется.</string>
+    <string name="presentation_batch_g_beta_sheet_env_version">Версия PixelPlayer Extended:</string>
     <string-array name="presentation_batch_g_changelog_060_whats_new">
         <item>«Недавно прослушанные» и восстановление сохранённой очереди помогают быстро вернуться к прослушиванию.</item>
         <item>Теперь доступны резервное копирование и восстановление v3, а также инструменты управления аккаунтами.</item>
@@ -499,4 +499,5 @@
         <item>События резервного копирования, восстановления и настройки больше не могут потеряться при повороте экрана.</item>
         <item>Весенняя уборка: удалён мёртвый код, выполнен переход с устаревших API и обновлены зависимости.</item>
     </string-array>
+    <string name="selection_select_between">Выбрать все треки между выделенными</string>
 </resources>

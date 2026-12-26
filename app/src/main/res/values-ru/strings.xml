@@ -335,4 +335,27 @@
     <string name="deezload_bulk_dialog_title">Массовая загрузка</string>
     <string name="deezload_bulk_dialog_hint">Вставьте ссылки Deezer/Spotify или названия треков (по одной в строке):</string>
     <string name="deezload_bulk_enqueue">В очередь</string>
+    <string name="cloud_download_all_action">Скачать все облачные треки</string>
+    <string name="cloud_download_all_title">Скачать все облачные треки?</string>
+    <string name="cloud_download_all_description">Добавит треки из синхронизированных облачных библиотек в очередь для офлайн-прослушивания. Уже скачанные или загружаемые треки будут пропущены.</string>
+    <string name="cloud_download_queueing">Добавление в очередь…</string>
+    <string name="cloud_download_no_synced_tracks">Нет синхронизированных облачных треков. Сначала синхронизируйте облачную библиотеку.</string>
+    <string name="cloud_download_nothing_to_queue">Все облачные треки уже скачаны или находятся в очереди.</string>
+    <string name="cloud_download_batch_queued">Добавлено в очередь: %1$d</string>
+    <string name="cloud_download_batch_failed">Не удалось добавить все облачные треки. Проверьте раздел «Загрузки».</string>
+    <string name="cloud_download_export_folder_title">Папка экспорта</string>
+    <string name="cloud_download_export_folder_description">Офлайн-копии всегда хранятся внутри приложения. Выберите папку (например, Music), чтобы дополнительно сохранять туда копии новых загрузок.</string>
+    <string name="cloud_download_export_folder_selected">Копии сохраняются в: %1$s</string>
+    <string name="cloud_download_export_choose_folder">Выбрать папку</string>
+    <string name="cloud_download_export_change_folder">Изменить папку</string>
+    <string name="cloud_download_export_disable">Не сохранять копии</string>
+    <string name="cloud_download_export_folder_failed">Не удалось использовать эту папку. Выберите папку с правами на запись.</string>
+    <string name="cloud_download_export_copy">Экспортировать копию</string>
+    <string name="cloud_download_export_completed">Копия сохранена в папку экспорта.</string>
+    <string name="cloud_download_export_failed">Не удалось сохранить копию. Проверьте доступ к папке экспорта.</string>
+    <string name="cloud_download_results_channel">Результаты облачных загрузок</string>
+    <string name="cloud_download_saved_offline">Трек сохранён для офлайн-прослушивания</string>
+    <string name="cloud_download_saved_and_exported">Трек сохранён офлайн и экспортирован</string>
+    <string name="cloud_download_saved_export_failed">Трек сохранён офлайн, но экспорт не удался</string>
+    <string name="save">Сохранить</string>
 </resources>

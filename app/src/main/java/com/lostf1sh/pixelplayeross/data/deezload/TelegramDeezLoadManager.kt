@@ -8,9 +8,12 @@ import com.lostf1sh.pixelplayeross.BuildConfig
 import com.lostf1sh.pixelplayeross.data.worker.SyncManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.tdlibandroid.ktx.TdClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -20,17 +23,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.TdApi
 import timber.log.Timber
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -56,6 +60,8 @@ class TelegramDeezLoadManager @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val clientMutex = Mutex()
+    private val botChatMutex = Mutex()
+    private val activeTaskJobs = ConcurrentHashMap<String, Job>()
     private val prefs: SharedPreferences by lazy { createCredentialPrefs() }
 
     private var tdClient: TdClient? = null
@@ -64,9 +70,14 @@ class TelegramDeezLoadManager @Inject constructor(
 
     @Volatile
     private var botChatId: Long? = null
+    @Volatile
+    private var pendingReloginAfterLogout: Boolean = false
 
     private val _authState = MutableStateFlow<TelegramAuthState>(TelegramAuthState.NeedsCredentials)
     val authState: StateFlow<TelegramAuthState> = _authState.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
 
     private val _quality = MutableStateFlow(loadSavedQuality())
     val quality: StateFlow<DeezLoadQuality> = _quality.asStateFlow()
@@ -123,11 +134,12 @@ class TelegramDeezLoadManager @Inject constructor(
         val client = tdClient ?: return
         val clean = phone.trim()
         if (clean.isEmpty()) return
+        _authError.value = null
         scope.launch {
             runCatching {
                 client.send(TdApi.SetAuthenticationPhoneNumber(clean, null))
             }.onFailure {
-                _authState.value = TelegramAuthState.Error(it.message ?: "Phone submission failed")
+                _authError.value = it.message ?: "Phone submission failed"
             }
         }
     }
@@ -136,28 +148,32 @@ class TelegramDeezLoadManager @Inject constructor(
         val client = tdClient ?: return
         val clean = code.trim()
         if (clean.isEmpty()) return
+        _authError.value = null
         scope.launch {
             runCatching {
                 client.send(TdApi.CheckAuthenticationCode(clean))
             }.onFailure {
-                _authState.value = TelegramAuthState.Error(it.message ?: "Invalid code")
+                _authError.value = it.message ?: "Invalid code"
             }
         }
     }
 
     fun submitPassword(password: String) {
         val client = tdClient ?: return
+        _authError.value = null
         scope.launch {
             runCatching {
                 client.send(TdApi.CheckAuthenticationPassword(password))
             }.onFailure {
-                _authState.value = TelegramAuthState.Error(it.message ?: "Invalid 2FA password")
+                _authError.value = it.message ?: "Invalid 2FA password"
             }
         }
     }
 
     fun logout() {
         val client = tdClient ?: return
+        pendingReloginAfterLogout = true
+        _authError.value = null
         scope.launch {
             runCatching { client.send(TdApi.LogOut()) }
             botChatId = null
@@ -226,6 +242,7 @@ class TelegramDeezLoadManager @Inject constructor(
                 }
             }
         }
+        activeTaskJobs.remove(taskId)?.cancel()
     }
 
     fun retryTask(taskId: String) {
@@ -360,120 +377,123 @@ class TelegramDeezLoadManager @Inject constructor(
         scope.launch {
             _isSyncingBotSettings.value = true
             try {
-                val client = tdClient ?: return@launch
-                val chatId = resolveBotChatId(client) ?: return@launch
-                val prevIncomingId = latestIncomingMessageId(client, chatId)
+                botChatMutex.withLock {
+                    val client = tdClient ?: return@withLock
+                    val chatId = resolveBotChatId(client) ?: return@withLock
+                    val prevIncomingId = latestIncomingMessageId(client, chatId)
 
-                val sentMsg = client.send(
-                    TdApi.SendMessage(
-                        chatId,
-                        null,
-                        null,
-                        null,
-                        null,
-                        TdApi.InputMessageText(TdApi.FormattedText("/settings", null), null, false)
+                    val sentMsg = client.send(
+                        TdApi.SendMessage(
+                            chatId,
+                            null,
+                            null,
+                            null,
+                            null,
+                            TdApi.InputMessageText(TdApi.FormattedText("/settings", null), null, false)
+                        )
                     )
-                )
 
-                val menuMsg = awaitBotReplyAfter(
-                    client = client,
-                    chatId = chatId,
-                    sentAtSec = sentMsg.date,
-                    afterIncomingId = prevIncomingId,
-                    timeoutMs = 8_000L
-                ) ?: return@launch
+                    val menuMsg = awaitBotReplyAfter(
+                        client = client,
+                        chatId = chatId,
+                        sentAtSec = sentMsg.date,
+                        afterIncomingId = prevIncomingId,
+                        timeoutMs = 8_000L
+                    ) ?: return@withLock
 
-                var currentMarkup: TdApi.ReplyMarkup? = menuMsg.replyMarkup
-                var rootButtons = extractInlineButtons(currentMarkup, chatId, menuMsg.id)
+                    var currentMarkup: TdApi.ReplyMarkup? = menuMsg.replyMarkup
+                    var rootButtons = extractInlineButtons(currentMarkup, chatId, menuMsg.id)
 
-                if (targetQuality != null) {
-                    val qualityBtn = rootButtons.filterIsInstance<BotButton.CallbackButton>()
-                        .firstOrNull { it.text.contains("Audio Quality", ignoreCase = true) }
-                    if (qualityBtn != null) {
-                        val qualityMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, qualityBtn.data)
-                        val subButtons = extractInlineButtons(qualityMarkup, chatId, menuMsg.id)
-                            .filterIsInstance<BotButton.CallbackButton>()
-                        val desiredBtn = subButtons.firstOrNull {
-                            it.text.replace("✅", "").trim().startsWith(targetQuality.botButtonPrefix, ignoreCase = true)
-                        }
-                        var afterPickMarkup = qualityMarkup
-                        if (desiredBtn != null) {
-                            afterPickMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, desiredBtn.data)
-                                ?: afterPickMarkup
-                        }
-                        // Confirm synced quality from actual ✅ marker
-                        extractInlineButtons(afterPickMarkup, chatId, menuMsg.id)
-                            .firstOrNull { it.text.contains("✅") }
-                            ?.let { DeezLoadQuality.fromBotLabel(it.text) }
-                            ?.let { confirmed ->
-                                _quality.value = confirmed
-                                prefs.edit().putString(KEY_QUALITY, confirmed.name).apply()
+                    if (targetQuality != null) {
+                        val qualityBtn = rootButtons.filterIsInstance<BotButton.CallbackButton>()
+                            .firstOrNull { it.text.contains("Audio Quality", ignoreCase = true) }
+                        if (qualityBtn != null) {
+                            val qualityMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, qualityBtn.data)
+                            val subButtons = extractInlineButtons(qualityMarkup, chatId, menuMsg.id)
+                                .filterIsInstance<BotButton.CallbackButton>()
+                            val desiredBtn = subButtons.firstOrNull {
+                                it.text.replace("✅", "").trim().startsWith(targetQuality.botButtonPrefix, ignoreCase = true)
                             }
-                        val backBtn = extractInlineButtons(afterPickMarkup, chatId, menuMsg.id)
-                            .filterIsInstance<BotButton.CallbackButton>()
-                            .firstOrNull { it.text.contains("◀") }
-                        if (backBtn != null) {
-                            currentMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, backBtn.data)
-                            rootButtons = extractInlineButtons(currentMarkup, chatId, menuMsg.id)
+                            var afterPickMarkup = qualityMarkup
+                            if (desiredBtn != null) {
+                                afterPickMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, desiredBtn.data)
+                                    ?: afterPickMarkup
+                            }
+                            // Confirm synced quality from actual ✅ marker
+                            extractInlineButtons(afterPickMarkup, chatId, menuMsg.id)
+                                .firstOrNull { it.text.contains("✅") }
+                                ?.let { DeezLoadQuality.fromBotLabel(it.text) }
+                                ?.let { confirmed ->
+                                    _quality.value = confirmed
+                                    prefs.edit().putString(KEY_QUALITY, confirmed.name).apply()
+                                }
+                            val backBtn = extractInlineButtons(afterPickMarkup, chatId, menuMsg.id)
+                                .filterIsInstance<BotButton.CallbackButton>()
+                                .firstOrNull { it.text.contains("◀") }
+                            if (backBtn != null) {
+                                currentMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, backBtn.data)
+                                rootButtons = extractInlineButtons(currentMarkup, chatId, menuMsg.id)
+                            }
                         }
                     }
-                }
 
-                if (targetNaming != null) {
-                    val namingBtn = rootButtons.filterIsInstance<BotButton.CallbackButton>()
-                        .firstOrNull { it.text.contains("Naming Format", ignoreCase = true) }
-                    if (namingBtn != null) {
-                        val namingMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, namingBtn.data)
-                        val subButtons = extractInlineButtons(namingMarkup, chatId, menuMsg.id)
-                            .filterIsInstance<BotButton.CallbackButton>()
-                        val desiredBtn = subButtons.firstOrNull {
-                            DeezLoadZipNaming.fromBotLabel(it.text) == targetNaming
-                        }
-                        var afterPickMarkup = namingMarkup
-                        if (desiredBtn != null) {
-                            afterPickMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, desiredBtn.data)
-                                ?: afterPickMarkup
-                        }
-                        extractInlineButtons(afterPickMarkup, chatId, menuMsg.id)
-                            .firstOrNull { it.text.contains("✅") }
-                            ?.let { DeezLoadZipNaming.fromBotLabel(it.text) }
-                            ?.let { confirmed ->
-                                _zipNaming.value = confirmed
-                                prefs.edit().putString(KEY_ZIP_NAMING, confirmed.name).apply()
+                    if (targetNaming != null) {
+                        val namingBtn = rootButtons.filterIsInstance<BotButton.CallbackButton>()
+                            .firstOrNull { it.text.contains("Naming Format", ignoreCase = true) }
+                        if (namingBtn != null) {
+                            val namingMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, namingBtn.data)
+                            val subButtons = extractInlineButtons(namingMarkup, chatId, menuMsg.id)
+                                .filterIsInstance<BotButton.CallbackButton>()
+                            val desiredBtn = subButtons.firstOrNull {
+                                DeezLoadZipNaming.fromBotLabel(it.text) == targetNaming
                             }
-                        val backBtn = extractInlineButtons(afterPickMarkup, chatId, menuMsg.id)
-                            .filterIsInstance<BotButton.CallbackButton>()
-                            .firstOrNull { it.text.contains("◀") }
-                        if (backBtn != null) {
-                            currentMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, backBtn.data)
-                            rootButtons = extractInlineButtons(currentMarkup, chatId, menuMsg.id)
+                            var afterPickMarkup = namingMarkup
+                            if (desiredBtn != null) {
+                                afterPickMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, desiredBtn.data)
+                                    ?: afterPickMarkup
+                            }
+                            extractInlineButtons(afterPickMarkup, chatId, menuMsg.id)
+                                .firstOrNull { it.text.contains("✅") }
+                                ?.let { DeezLoadZipNaming.fromBotLabel(it.text) }
+                                ?.let { confirmed ->
+                                    _zipNaming.value = confirmed
+                                    prefs.edit().putString(KEY_ZIP_NAMING, confirmed.name).apply()
+                                }
+                            val backBtn = extractInlineButtons(afterPickMarkup, chatId, menuMsg.id)
+                                .filterIsInstance<BotButton.CallbackButton>()
+                                .firstOrNull { it.text.contains("◀") }
+                            if (backBtn != null) {
+                                currentMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, backBtn.data)
+                                rootButtons = extractInlineButtons(currentMarkup, chatId, menuMsg.id)
+                            }
                         }
                     }
-                }
 
-                if (targetQuality == null && targetNaming == null) {
-                    val qualityBtn = rootButtons.filterIsInstance<BotButton.CallbackButton>()
-                        .firstOrNull { it.text.contains("Audio Quality", ignoreCase = true) }
-                    if (qualityBtn != null) {
-                        val qualityMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, qualityBtn.data)
-                        val subButtons = extractInlineButtons(qualityMarkup, chatId, menuMsg.id)
-                        subButtons.firstOrNull { it.text.contains("✅") }
-                            ?.let { DeezLoadQuality.fromBotLabel(it.text) }
-                            ?.let { syncedQuality ->
-                                _quality.value = syncedQuality
-                                prefs.edit().putString(KEY_QUALITY, syncedQuality.name).apply()
-                            }
-                        subButtons.filterIsInstance<BotButton.CallbackButton>()
-                            .firstOrNull { it.text.contains("◀") }
-                            ?.let { clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, it.data) }
+                    if (targetQuality == null && targetNaming == null) {
+                        val qualityBtn = rootButtons.filterIsInstance<BotButton.CallbackButton>()
+                            .firstOrNull { it.text.contains("Audio Quality", ignoreCase = true) }
+                        if (qualityBtn != null) {
+                            val qualityMarkup = clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, qualityBtn.data)
+                            val subButtons = extractInlineButtons(qualityMarkup, chatId, menuMsg.id)
+                            subButtons.firstOrNull { it.text.contains("✅") }
+                                ?.let { DeezLoadQuality.fromBotLabel(it.text) }
+                                ?.let { syncedQuality ->
+                                    _quality.value = syncedQuality
+                                    prefs.edit().putString(KEY_QUALITY, syncedQuality.name).apply()
+                                }
+                            subButtons.filterIsInstance<BotButton.CallbackButton>()
+                                .firstOrNull { it.text.contains("◀") }
+                                ?.let { clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, it.data) }
+                        }
                     }
-                }
 
-                // Close menu cleanly with ❌ if present so chat doesn't accumulate open menus
-                rootButtons.filterIsInstance<BotButton.CallbackButton>()
-                    .firstOrNull { it.text.contains("❌") }
-                    ?.let { clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, it.data, waitMs = 1_000L) }
+                    // Close menu cleanly with ❌ if present so chat doesn't accumulate open menus
+                    rootButtons.filterIsInstance<BotButton.CallbackButton>()
+                        .firstOrNull { it.text.contains("❌") }
+                        ?.let { clickCallbackAndAwaitEdit(client, chatId, menuMsg.id, it.data, waitMs = 1_000L) }
+                }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Timber.tag(TAG).w(e, "Failed syncing bot settings")
             } finally {
                 _isSyncingBotSettings.value = false
@@ -529,6 +549,7 @@ class TelegramDeezLoadManager @Inject constructor(
     }
 
     private suspend fun handleAuthState(client: TdClient, state: TdApi.AuthorizationState) {
+        _authError.value = null
         when (state) {
             is TdApi.AuthorizationStateWaitTdlibParameters -> {
                 _authState.value = TelegramAuthState.Connecting
@@ -545,6 +566,7 @@ class TelegramDeezLoadManager @Inject constructor(
                 _authState.value = TelegramAuthState.WaitPassword(state.passwordHint)
             }
             is TdApi.AuthorizationStateReady -> {
+                pendingReloginAfterLogout = false
                 _authState.value = TelegramAuthState.Ready
                 resolveBotChatId(client)
                 startQueueWorkerIfNeeded()
@@ -553,9 +575,19 @@ class TelegramDeezLoadManager @Inject constructor(
                 _authState.value = TelegramAuthState.Connecting
             }
             is TdApi.AuthorizationStateClosed -> {
-                botChatId = null
+                val shouldRelogin = pendingReloginAfterLogout
+                pendingReloginAfterLogout = false
+                clientMutex.withLock {
+                    updatesJob?.cancel()
+                    updatesJob = null
+                    runCatching { tdClient?.close() }
+                    tdClient = null
+                    botChatId = null
+                }
                 val (id, hash) = getConfiguredCredentials()
-                if (id > 0 && hash.isNotBlank()) {
+                if (id > 0 && hash.isNotBlank() && shouldRelogin) {
+                    ensureClientStarted(id, hash)
+                } else if (id > 0 && hash.isNotBlank()) {
                     _authState.value = TelegramAuthState.WaitPhoneNumber
                 } else {
                     _authState.value = TelegramAuthState.NeedsCredentials
@@ -585,7 +617,17 @@ class TelegramDeezLoadManager @Inject constructor(
                 }
                 val next = _queue.value.firstOrNull { it.status == DeezLoadTaskStatus.QUEUED }
                     ?: break
-                processQueueItem(next)
+                val taskJob = scope.launch {
+                    try {
+                        processQueueItem(next)
+                    } catch (e: CancellationException) {
+                        Timber.tag(TAG).d("Task ${next.id} cancelled")
+                    } finally {
+                        activeTaskJobs.remove(next.id)
+                    }
+                }
+                activeTaskJobs[next.id] = taskJob
+                taskJob.join()
             }
         }
     }
@@ -625,153 +667,156 @@ class TelegramDeezLoadManager @Inject constructor(
 
         if (isTaskCancelled(item.id)) return
 
-        val prevIncomingId = latestIncomingMessageId(client, chatId)
-        updateTask(item.id) { it.copy(status = DeezLoadTaskStatus.SENDING, statusDetail = "Sending to @$BOT_USERNAME...") }
-        val sentMsg = runCatching {
-            client.send(
-                TdApi.SendMessage(
-                    chatId,
-                    null,
-                    null,
-                    null,
-                    null,
-                    TdApi.InputMessageText(TdApi.FormattedText(resolvedRequest, null), null, false)
-                )
-            )
-        }.getOrElse { err ->
-            updateTask(item.id) {
-                it.copy(status = DeezLoadTaskStatus.FAILED, error = err.message ?: "Failed sending request")
-            }
-            return
-        }
-
-        updateTask(item.id) {
-            it.copy(status = DeezLoadTaskStatus.WAITING_BOT, statusDetail = "Waiting for @$BOT_USERNAME...")
-        }
-
         val savedFiles = mutableListOf<String>()
         var receivedArchive = false
         var waitingTimeoutMs = BOT_RESPONSE_IDLE_TIMEOUT_MS
         var lastActionableError: String? = null
         val seenMsgIds = HashSet<Long>()
 
-        while (!isTaskCancelled(item.id)) {
-            val nextMsg = withTimeoutOrNull(waitingTimeoutMs) {
-                botMessagesFlow
-                    .filter { msg ->
-                        msg.chatId == chatId &&
-                            !msg.isOutgoing &&
-                            msg.id !in seenMsgIds &&
-                            (msg.id > prevIncomingId || msg.date >= sentMsg.date - 1)
-                    }
-                    .first()
-            } ?: break
-            seenMsgIds.add(nextMsg.id)
-
-            when (val content = nextMsg.content) {
-                is TdApi.MessageAudio -> {
-                    val audio = content.audio
-                    val file = audio.audio
-                    val targetName = audio.fileName.ifBlank {
-                        listOfNotNull(audio.performer.takeIf { it.isNotBlank() }, audio.title.takeIf { it.isNotBlank() })
-                            .joinToString(" - ")
-                            .ifBlank { "track_${file.id}.mp3" }
-                    }
-                    updateTask(item.id) {
-                        it.copy(
-                            status = DeezLoadTaskStatus.DOWNLOADING_FILE,
-                            statusDetail = "Downloading $targetName..."
-                        )
-                    }
-                    val localFile = downloadTdFile(client, file) { pct ->
-                        updateTask(item.id) {
-                            it.copy(progressPercent = pct, statusDetail = "Downloading $targetName ($pct%)")
-                        }
-                    }
-                    if (localFile != null) {
-                        val saved = mediaSaver.saveAudioOrArchive(localFile, targetName, item.title)
-                        savedFiles.addAll(saved)
-                        runCatching { client.send(TdApi.DeleteFile(file.id)) }
-                    }
-                    waitingTimeoutMs = MULTI_TRACK_BURST_IDLE_MS
+        botChatMutex.withLock {
+            if (isTaskCancelled(item.id)) return@withLock
+            val prevIncomingId = latestIncomingMessageId(client, chatId)
+            updateTask(item.id) { it.copy(status = DeezLoadTaskStatus.SENDING, statusDetail = "Sending to @$BOT_USERNAME...") }
+            val sentMsg = runCatching {
+                client.send(
+                    TdApi.SendMessage(
+                        chatId,
+                        null,
+                        null,
+                        null,
+                        null,
+                        TdApi.InputMessageText(TdApi.FormattedText(resolvedRequest, null), null, false)
+                    )
+                )
+            }.getOrElse { err ->
+                updateTask(item.id) {
+                    it.copy(status = DeezLoadTaskStatus.FAILED, error = err.message ?: "Failed sending request")
                 }
-
-                is TdApi.MessageDocument -> {
-                    val doc = content.document
-                    val file = doc.document
-                    val targetName = doc.fileName.ifBlank { "deezload_${file.id}" }
-                    val isZip = targetName.endsWith(".zip", ignoreCase = true)
-                    updateTask(item.id) {
-                        it.copy(
-                            status = DeezLoadTaskStatus.DOWNLOADING_FILE,
-                            statusDetail = "Downloading $targetName..."
-                        )
-                    }
-                    val localFile = downloadTdFile(client, file) { pct ->
-                        updateTask(item.id) {
-                            it.copy(progressPercent = pct, statusDetail = "Downloading $targetName ($pct%)")
-                        }
-                    }
-                    if (localFile != null) {
-                        if (isZip) {
-                            updateTask(item.id) {
-                                it.copy(status = DeezLoadTaskStatus.EXTRACTING, progressPercent = 100, statusDetail = "Extracting $targetName...")
-                            }
-                        }
-                        val saved = mediaSaver.saveAudioOrArchive(localFile, targetName, item.title)
-                        savedFiles.addAll(saved)
-                        runCatching { client.send(TdApi.DeleteFile(file.id)) }
-                    }
-                    if (isZip) {
-                        receivedArchive = true
-                        break
-                    } else {
-                        waitingTimeoutMs = MULTI_TRACK_BURST_IDLE_MS
-                    }
-                }
-
-                else -> {
-                    val text = extractMessageTextOrCaption(nextMsg)
-                    val buttons = extractInlineButtons(nextMsg.replyMarkup, chatId, nextMsg.id)
-                    val trackSearchBtn = buttons.filterIsInstance<BotButton.CallbackButton>()
-                        .firstOrNull { it.text.contains("Search track", ignoreCase = true) }
-
-                    if (trackSearchBtn != null) {
-                        clickCallbackAndAwaitEdit(client, chatId, nextMsg.id, trackSearchBtn.data, waitMs = 1_500L)
-                        continue
-                    }
-
-                    val photoFile = (content as? TdApi.MessagePhoto)?.photo?.sizes?.lastOrNull()?.photo
-                    val captchaImagePath = photoFile?.let { f ->
-                        downloadTdFile(client, f) { }?.absolutePath
-                    }
-
-                    if ((buttons.isNotEmpty() || captchaImagePath != null || looksLikeCaptchaOrBlocker(text, buttons)) &&
-                        savedFiles.isEmpty()
-                    ) {
-                        val promptText = text.ifBlank { "Action required by @$BOT_USERNAME" }
-                        updateTask(item.id) {
-                            it.copy(
-                                status = DeezLoadTaskStatus.ACTION_REQUIRED,
-                                statusDetail = promptText.lines().firstOrNull()?.take(120) ?: promptText,
-                                botPrompt = BotPromptAction(
-                                    messageText = promptText,
-                                    buttons = buttons,
-                                    imagePath = captchaImagePath
-                                )
-                            )
-                        }
-                        return
-                    } else if (text.isNotBlank()) {
-                        lastActionableError = text
-                        updateTask(item.id) {
-                            it.copy(statusDetail = text.lines().firstOrNull()?.take(80))
-                        }
-                    }
-                }
+                return
             }
 
-            if (receivedArchive) break
+            updateTask(item.id) {
+                it.copy(status = DeezLoadTaskStatus.WAITING_BOT, statusDetail = "Waiting for @$BOT_USERNAME...")
+            }
+
+            while (!isTaskCancelled(item.id)) {
+                val nextMsg = withTimeoutOrNull(waitingTimeoutMs) {
+                    botMessagesFlow
+                        .filter { msg ->
+                            msg.chatId == chatId &&
+                                !msg.isOutgoing &&
+                                msg.id !in seenMsgIds &&
+                                (msg.id > prevIncomingId || msg.date >= sentMsg.date - 1)
+                        }
+                        .first()
+                } ?: break
+                seenMsgIds.add(nextMsg.id)
+
+                when (val content = nextMsg.content) {
+                    is TdApi.MessageAudio -> {
+                        val audio = content.audio
+                        val file = audio.audio
+                        val targetName = audio.fileName.ifBlank {
+                            listOfNotNull(audio.performer.takeIf { it.isNotBlank() }, audio.title.takeIf { it.isNotBlank() })
+                                .joinToString(" - ")
+                                .ifBlank { "track_${file.id}.mp3" }
+                        }
+                        updateTask(item.id) {
+                            it.copy(
+                                status = DeezLoadTaskStatus.DOWNLOADING_FILE,
+                                statusDetail = "Downloading $targetName..."
+                            )
+                        }
+                        val localFile = downloadTdFile(client, file) { pct ->
+                            updateTask(item.id) {
+                                it.copy(progressPercent = pct, statusDetail = "Downloading $targetName ($pct%)")
+                            }
+                        }
+                        if (localFile != null) {
+                            val saved = mediaSaver.saveAudioOrArchive(localFile, targetName, item.title)
+                            savedFiles.addAll(saved)
+                            runCatching { client.send(TdApi.DeleteFile(file.id)) }
+                        }
+                        waitingTimeoutMs = MULTI_TRACK_BURST_IDLE_MS
+                    }
+
+                    is TdApi.MessageDocument -> {
+                        val doc = content.document
+                        val file = doc.document
+                        val targetName = doc.fileName.ifBlank { "deezload_${file.id}" }
+                        val isZip = targetName.endsWith(".zip", ignoreCase = true)
+                        updateTask(item.id) {
+                            it.copy(
+                                status = DeezLoadTaskStatus.DOWNLOADING_FILE,
+                                statusDetail = "Downloading $targetName..."
+                            )
+                        }
+                        val localFile = downloadTdFile(client, file) { pct ->
+                            updateTask(item.id) {
+                                it.copy(progressPercent = pct, statusDetail = "Downloading $targetName ($pct%)")
+                            }
+                        }
+                        if (localFile != null) {
+                            if (isZip) {
+                                updateTask(item.id) {
+                                    it.copy(status = DeezLoadTaskStatus.EXTRACTING, progressPercent = 100, statusDetail = "Extracting $targetName...")
+                                }
+                            }
+                            val saved = mediaSaver.saveAudioOrArchive(localFile, targetName, item.title)
+                            savedFiles.addAll(saved)
+                            runCatching { client.send(TdApi.DeleteFile(file.id)) }
+                        }
+                        if (isZip) {
+                            receivedArchive = true
+                            break
+                        } else {
+                            waitingTimeoutMs = MULTI_TRACK_BURST_IDLE_MS
+                        }
+                    }
+
+                    else -> {
+                        val text = extractMessageTextOrCaption(nextMsg)
+                        val buttons = extractInlineButtons(nextMsg.replyMarkup, chatId, nextMsg.id)
+                        val trackSearchBtn = buttons.filterIsInstance<BotButton.CallbackButton>()
+                            .firstOrNull { it.text.contains("Search track", ignoreCase = true) }
+
+                        if (trackSearchBtn != null) {
+                            clickCallbackAndAwaitEdit(client, chatId, nextMsg.id, trackSearchBtn.data, waitMs = 1_500L)
+                            continue
+                        }
+
+                        val photoFile = (content as? TdApi.MessagePhoto)?.photo?.sizes?.lastOrNull()?.photo
+                        val captchaImagePath = photoFile?.let { f ->
+                            downloadTdFile(client, f) { }?.absolutePath
+                        }
+
+                        if ((buttons.isNotEmpty() || captchaImagePath != null || looksLikeCaptchaOrBlocker(text, buttons)) &&
+                            savedFiles.isEmpty()
+                        ) {
+                            val promptText = text.ifBlank { "Action required by @$BOT_USERNAME" }
+                            updateTask(item.id) {
+                                it.copy(
+                                    status = DeezLoadTaskStatus.ACTION_REQUIRED,
+                                    statusDetail = promptText.lines().firstOrNull()?.take(120) ?: promptText,
+                                    botPrompt = BotPromptAction(
+                                        messageText = promptText,
+                                        buttons = buttons,
+                                        imagePath = captchaImagePath
+                                    )
+                                )
+                            }
+                            return
+                        } else if (text.isNotBlank()) {
+                            lastActionableError = text
+                            updateTask(item.id) {
+                                it.copy(statusDetail = text.lines().firstOrNull()?.take(80))
+                            }
+                        }
+                    }
+                }
+
+                if (receivedArchive) break
+            }
         }
 
         if (isTaskCancelled(item.id)) return
@@ -800,36 +845,65 @@ class TelegramDeezLoadManager @Inject constructor(
         client: TdClient,
         file: TdApi.File,
         onProgress: (Int) -> Unit
-    ): File? {
+    ): File? = coroutineScope {
         if (file.local?.isDownloadingCompleted == true && !file.local.path.isNullOrBlank()) {
             val f = File(file.local.path)
-            if (f.exists()) return f
+            if (f.exists()) return@coroutineScope f
         }
 
-        val initial = runCatching {
-            client.send(TdApi.DownloadFile(file.id, 32, 0L, 0L, false))
-        }.getOrNull() ?: return null
+        // Subscribe BEFORE issuing DownloadFile so fast/cached completions cannot be missed.
+        val completionDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(FILE_DOWNLOAD_TIMEOUT_MS) {
+                fileUpdatesFlow
+                    .filter { it.id == file.id }
+                    .first { updated ->
+                        val total = if (updated.expectedSize > 0L) updated.expectedSize else updated.size
+                        if (total > 0L) {
+                            val pct = ((updated.local?.downloadedSize ?: 0L) * 100L / total).toInt().coerceIn(0, 99)
+                            onProgress(pct)
+                        }
+                        updated.local?.isDownloadingCompleted == true && !updated.local.path.isNullOrBlank()
+                    }
+            }
+        }
+
+        val initial = try {
+            runCatching {
+                client.send(TdApi.DownloadFile(file.id, 32, 0L, 0L, false))
+            }.getOrNull()
+        } catch (e: CancellationException) {
+            completionDeferred.cancel()
+            withContext(NonCancellable) {
+                runCatching { client.send(TdApi.CancelDownloadFile(file.id, false)) }
+            }
+            throw e
+        }
+
+        if (initial == null) {
+            completionDeferred.cancel()
+            return@coroutineScope null
+        }
 
         if (initial.local?.isDownloadingCompleted == true && !initial.local.path.isNullOrBlank()) {
+            completionDeferred.cancel()
             val f = File(initial.local.path)
-            if (f.exists()) return f
+            if (f.exists()) {
+                onProgress(100)
+                return@coroutineScope f
+            }
         }
 
-        val completedFile = withTimeoutOrNull(FILE_DOWNLOAD_TIMEOUT_MS) {
-            fileUpdatesFlow
-                .filter { it.id == file.id }
-                .first { updated ->
-                    val total = if (updated.expectedSize > 0L) updated.expectedSize else updated.size
-                    if (total > 0L) {
-                        val pct = ((updated.local?.downloadedSize ?: 0L) * 100L / total).toInt().coerceIn(0, 99)
-                        onProgress(pct)
-                    }
-                    updated.local?.isDownloadingCompleted == true && !updated.local.path.isNullOrBlank()
-                }
-        } ?: return null
+        val completedFile = try {
+            completionDeferred.await()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                runCatching { client.send(TdApi.CancelDownloadFile(file.id, false)) }
+            }
+            throw e
+        } ?: return@coroutineScope null
 
         onProgress(100)
-        return File(completedFile.local.path).takeIf { it.exists() }
+        File(completedFile.local.path).takeIf { it.exists() }
     }
 
     private fun extractMessageTextOrCaption(msg: TdApi.Message): String = when (val c = msg.content) {

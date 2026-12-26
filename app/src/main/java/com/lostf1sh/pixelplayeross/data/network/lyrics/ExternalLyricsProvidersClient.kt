@@ -60,7 +60,7 @@ class ExternalLyricsProvidersClient @Inject constructor(
         private const val APPLE_SEARCH_URL = "https://amp-api.music.apple.com/v1/catalog/us/search"
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
-        private const val APP_USER_AGENT = "PixelPlayerOSS/1.0 (https://github.com/PixelPlayerHQ/PixelPlayerOSS)"
+        private const val APP_USER_AGENT = "PixelPlayerExtended/1.0 (https://github.com/casha-cashu/PixelPlayerExtended)"
 
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
         private const val MAX_SCRIPT_BYTES = 8 * 1024 * 1024

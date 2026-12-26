@@ -37,6 +37,7 @@ class DeezLoadViewModel @Inject constructor(
 ) : ViewModel() {
 
     val authState: StateFlow<TelegramAuthState> = manager.authState
+    val authError: StateFlow<String?> = manager.authError
     val quality: StateFlow<DeezLoadQuality> = manager.quality
     val zipNaming: StateFlow<DeezLoadZipNaming> = manager.zipNaming
     val isSyncingBotSettings: StateFlow<Boolean> = manager.isSyncingBotSettings

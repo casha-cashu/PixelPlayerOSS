@@ -385,7 +385,12 @@ fun FullPlayerContent(
                     playerViewModel.fetchLyricsForCurrentSong(forcePick)
                 },
                 onPickResult = { result ->
+                    showFetchLyricsDialog = false
                     playerViewModel.acceptLyricsSearchResultForCurrentSong(result)
+                    if (!isFoldableTwoPane) {
+                        showLyricsSheet = true
+                    }
+                    playerViewModel.resetLyricsSearchState()
                 },
                 onManualSearch = { title, artist ->
                     playerViewModel.searchLyricsManually(title, artist)

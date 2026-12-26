@@ -583,9 +583,14 @@ fun LyricsSheet(
         immersiveMode = false
     }
 
-    LaunchedEffect(isVisible, currentSong?.id, lyrics, isLoadingLyrics) {
+    LaunchedEffect(isVisible, currentSong?.id, lyrics, isLoadingLyrics, lyricsSearchUiState) {
         if (!isVisible) {
             showFetchLyricsDialog = false
+            return@LaunchedEffect
+        }
+        if (showFetchLyricsDialog && lyricsSearchUiState is LyricsSearchUiState.Success) {
+            showFetchLyricsDialog = false
+            onDismissLyricsSearch()
             return@LaunchedEffect
         }
         val activeSongId = currentSong?.id
@@ -599,7 +604,7 @@ fun LyricsSheet(
             if (resetTriggeredForSongId != null && resetTriggeredForSongId != activeSongId) {
                 resetTriggeredForSongId = null
             }
-            if (resetTriggeredForSongId != activeSongId) {
+            if (resetTriggeredForSongId != activeSongId && !showFetchLyricsDialog) {
                 onDismissLyricsSearch()
                 showFetchLyricsDialog = true
             }
@@ -616,7 +621,11 @@ fun LyricsSheet(
                 uiState = lyricsSearchUiState,
                 currentSong = currentSong,
                 onConfirm = onSearchLyrics,
-                onPickResult = onPickResult,
+                onPickResult = { result ->
+                    showFetchLyricsDialog = false
+                    onPickResult(result)
+                    onDismissLyricsSearch()
+                },
                 onManualSearch = onManualSearch,
                 onDismiss = {
                     showFetchLyricsDialog = false

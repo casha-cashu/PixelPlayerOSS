@@ -5118,6 +5118,14 @@ class PlayerViewModel @Inject constructor(
 
     fun acceptLyricsSearchResultForCurrentSong(result: LyricsSearchResult) {
         val currentSong = stablePlayerState.value.currentSong ?: return
+        val remoteLyrics = result.lyrics.copy(
+            areFromRemote = true,
+            remoteProvider = com.lostf1sh.pixelplayeross.utils.resolveLyricsProviderName(result.record.providerName)
+        )
+        val optimisticSong = currentSong.withPersistedLyrics(result.rawLyrics, refreshedAlbumArtUri = null)
+        // Update playback state synchronously so LyricsSheet sees non-null lyrics immediately
+        // when opening and never re-opens its own FetchLyricsDialog due to an async SharedFlow lag.
+        updateSongInStates(optimisticSong, remoteLyrics, isLoadingLyrics = false)
         lyricsStateHolder.acceptLyricsSearchResult(result, currentSong)
     }
 

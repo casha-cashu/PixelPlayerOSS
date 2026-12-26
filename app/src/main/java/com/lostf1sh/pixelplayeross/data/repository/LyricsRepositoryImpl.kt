@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -169,6 +170,7 @@ class LyricsRepositoryImpl @Inject constructor(
 
     companion object {
         private const val TAG = "LyricsRepository"
+        private const val MAX_PICKER_RESULTS = 25
         
         private const val MAX_LYRICS_CACHE_SIZE = 150
         
@@ -1701,10 +1703,11 @@ class LyricsRepositoryImpl @Inject constructor(
                     responses = uniqueResults,
                     mode = RemoteLyricsMatchMode.CANDIDATE
                 )
-                val results = rankedMatches.mapNotNull { match ->
+                val results = rankedMatches.take(MAX_PICKER_RESULTS).mapNotNull { match ->
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     val response = match.response
                     val rawLyrics = response.preferredLyricsContent() ?: return@mapNotNull null
-                    val parsedLyrics = LyricsUtils.parseLyrics(rawLyrics).copy(
+                    val parsedLyrics = LyricsUtils.parseLyrics(rawLyrics, includeRomanization = false).copy(
                         areFromRemote = true,
                         remoteProvider = resolveLyricsProviderName(response.providerName)
                     )
@@ -1803,23 +1806,26 @@ class LyricsRepositoryImpl @Inject constructor(
                 return@withContext Result.failure(NoLyricsFoundException(query))
             }
 
-            val results = responses.mapNotNull { response ->
+            val sortedResponses = responses.sortedWith(
+                compareByDescending<LrcLibResponse> { it.hasWordSyncedContent }
+                    .thenByDescending { it.hasSyncedContent }
+                    .thenBy { providerSortPriority(it.providerName) }
+                    .thenBy { it.name.lowercase(Locale.ROOT) }
+                    .thenBy { it.artistName.lowercase(Locale.ROOT) }
+                    .thenBy { it.id }
+            )
+
+            val results = sortedResponses.take(MAX_PICKER_RESULTS).mapNotNull { response ->
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val rawLyrics = response.preferredLyricsContent() ?: return@mapNotNull null
-                val parsed = LyricsUtils.parseLyrics(rawLyrics).copy(
+                val parsed = LyricsUtils.parseLyrics(rawLyrics, includeRomanization = false).copy(
                     areFromRemote = true,
                     remoteProvider = resolveLyricsProviderName(response.providerName)
                 )
                 if (!parsed.isValid()) return@mapNotNull null
 
                 LyricsSearchResult(response, parsed, rawLyrics)
-            }.sortedWith(
-                compareByDescending<LyricsSearchResult> { it.record.hasWordSyncedContent }
-                    .thenByDescending { it.record.hasSyncedContent }
-                    .thenBy { providerSortPriority(it.record.providerName) }
-                    .thenBy { it.record.name.lowercase(Locale.ROOT) }
-                    .thenBy { it.record.artistName.lowercase(Locale.ROOT) }
-                    .thenBy { it.record.id }
-            )
+            }
 
             if (results.isEmpty()) {
                 Result.failure(NoLyricsFoundException(query))

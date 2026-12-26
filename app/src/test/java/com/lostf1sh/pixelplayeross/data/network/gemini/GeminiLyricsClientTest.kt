@@ -326,4 +326,76 @@ class GeminiLyricsClientTest {
         assertTrue(seenBodies[1].contains("google_search"))
         assertFalse(seenBodies[1].contains("responseMimeType"))
     }
+
+    @Test
+    fun translateAndRomanize_retriesSameModelWithoutGoogleSearchOnHttp429AndCachesCooldown() {
+        val seenRequests = mutableListOf<Triple<String, String?, String>>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                seenRequests.add(Triple(req.url.toString(), req.header("x-goog-api-key"), buf.readUtf8()))
+                if (seenRequests.size == 1) {
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(429)
+                        .message("Too Many Requests")
+                        .body(
+                            """{"error":{"code":429,"message":"You exceeded your current quota","status":"RESOURCE_EXHAUSTED"}}"""
+                                .toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                } else {
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """{"candidates":[{"content":{"parts":[{"text":"[{\"original\":\"Hello\",\"romanized\":\"Hello\",\"translated\":\"Привет\"}]"}]}}]}"""
+                                .toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                }
+            }
+            .build()
+        val testClient = GeminiLyricsClient(mockHttp, gson)
+        val fakeKey = "fake-cooldown-test-key"
+
+        val first = kotlinx.coroutines.runBlocking {
+            testClient.translateAndRomanize(
+                lines = listOf("Hello"),
+                apiKey = fakeKey,
+                targetLanguage = "Russian",
+                preferredModel = "gemini-helium"
+            )
+        }
+        assertTrue(first.isSuccess)
+        assertEquals("Привет", first.getOrThrow().single().translated)
+        assertEquals(2, seenRequests.size)
+        assertTrue(seenRequests[0].first.contains("models/gemini-helium:generateContent"))
+        assertFalse(seenRequests[0].first.contains("?key="))
+        assertEquals(fakeKey, seenRequests[0].second)
+        assertTrue(seenRequests[0].third.contains("google_search"))
+
+        assertTrue(seenRequests[1].first.contains("models/gemini-helium:generateContent"))
+        assertFalse(seenRequests[1].first.contains("?key="))
+        assertEquals(fakeKey, seenRequests[1].second)
+        assertFalse(seenRequests[1].third.contains("google_search"))
+        assertTrue(seenRequests[1].third.contains("responseMimeType"))
+
+        val second = kotlinx.coroutines.runBlocking {
+            testClient.translateAndRomanize(
+                lines = listOf("Hello"),
+                apiKey = fakeKey,
+                targetLanguage = "Russian",
+                preferredModel = "gemini-helium"
+            )
+        }
+        assertTrue(second.isSuccess)
+        assertEquals(3, seenRequests.size)
+        assertFalse(seenRequests[2].third.contains("google_search"))
+    }
 }

@@ -70,6 +70,7 @@ class GeminiLyricsClient @Inject constructor(
         private const val FILES_API_MAX_BYTES = 100L * 1024L * 1024L
         private const val FILES_API_PROCESSING_POLL_ATTEMPTS = 12
         private const val FILES_API_PROCESSING_POLL_MS = 1_500L
+        private const val GOOGLE_SEARCH_COOLDOWN_MS = 30L * 60L * 1000L
 
         fun normalizeModelName(model: String?): String {
             val trimmed = model?.trim().orEmpty()
@@ -85,6 +86,8 @@ class GeminiLyricsClient @Inject constructor(
             .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
             .build()
     }
+
+    private val googleSearchCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<Int, Long>()
 
     private data class PreparedAudioPart(
         val part: Map<String, Any>,
@@ -150,11 +153,13 @@ class GeminiLyricsClient @Inject constructor(
             }
         }
 
+        val apiKeyHash = apiKey.hashCode()
+        var allowGoogleSearch = (googleSearchCooldownUntilMs[apiKeyHash] ?: 0L) <= System.currentTimeMillis()
+
         try {
             for (model in modelsToTry) {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-                val searchSupported = supportsGoogleSearch(model)
-                val attempts = if (searchSupported) {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                val attempts = if (allowGoogleSearch && supportsGoogleSearch(model)) {
                     listOf(
                         true to true,
                         true to false,
@@ -165,6 +170,7 @@ class GeminiLyricsClient @Inject constructor(
                 }
 
                 for ((useSearch, useJsonMimeType) in attempts) {
+                    if (useSearch && !allowGoogleSearch) continue
                     val requestPayload = buildRequestJson(
                         promptText = prompt,
                         model = model,
@@ -174,9 +180,11 @@ class GeminiLyricsClient @Inject constructor(
                     )
                     val request = Request.Builder()
                         .url(url)
+                        .header("x-goog-api-key", apiKey)
                         .post(requestPayload.toRequestBody(JSON_MEDIA_TYPE))
                         .build()
 
+                    var retrySameModel = false
                     try {
                         client.newCall(request).execute().use { response ->
                             val code = response.code
@@ -198,12 +206,25 @@ class GeminiLyricsClient @Inject constructor(
                                 }
 
                                 lastError = IOException(fullErrMsg)
+                                if (useSearch && (code == 429 || code == 403)) {
+                                    Timber.tag(TAG).w(
+                                        "Gemini Google Search grounding rejected (HTTP %d); disabling for 30 min and retrying %s without google_search",
+                                        code,
+                                        model
+                                    )
+                                    allowGoogleSearch = false
+                                    googleSearchCooldownUntilMs[apiKeyHash] = System.currentTimeMillis() + GOOGLE_SEARCH_COOLDOWN_MS
+                                    retrySameModel = true
+                                    return@use
+                                }
                                 if (code == 400 && (useSearch || !useJsonMimeType)) {
                                     // Retry same model with relaxed search/responseMimeType combination.
+                                    retrySameModel = true
                                     return@use
                                 }
                                 if (code == 400 || code == 403 || code == 404 || code == 429 || code in 500..599) {
                                     // Move on to next candidate model.
+                                    retrySameModel = false
                                     return@use
                                 } else {
                                     return@withContext Result.failure(IOException(fullErrMsg))
@@ -220,6 +241,7 @@ class GeminiLyricsClient @Inject constructor(
                             if (parsedItems == null) {
                                 Timber.tag(TAG).e("Failed to parse structured lyrics JSON: %s", responseBody.take(200))
                                 lastError = IOException("Failed to parse structured lyrics from Gemini response")
+                                retrySameModel = useSearch
                                 return@use
                             }
 
@@ -227,6 +249,7 @@ class GeminiLyricsClient @Inject constructor(
                             if (validationError != null) {
                                 Timber.tag(TAG).w("Gemini model %s validation failed: %s", model, validationError)
                                 lastError = IOException("Gemini response validation failed: $validationError")
+                                retrySameModel = useSearch
                                 return@use
                             }
 
@@ -242,10 +265,10 @@ class GeminiLyricsClient @Inject constructor(
                     } catch (e: Exception) {
                         Timber.tag(TAG).e(e, "Gemini API network call failed ($model): %s", e.message)
                         lastError = e
+                        retrySameModel = false
                     }
 
-                    // Only stay on the same model for HTTP 400 feature-combination fallback.
-                    if (lastError?.message?.startsWith("HTTP 400:") != true) {
+                    if (!retrySameModel) {
                         break
                     }
                 }

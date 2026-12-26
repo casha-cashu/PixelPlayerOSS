@@ -20,22 +20,49 @@ data class LrcLibResponse(
     @SerializedName("hasWordSync") val hasWordSync: Boolean? = null,
     @Transient val providerName: String? = null,
 ) {
+    @Transient
+    @Volatile
+    private var cachedPreferredContent: Any? = null
+
+    @Transient
+    @Volatile
+    private var cachedHasWordSynced: Boolean? = null
+
     val hasWordSyncedContent: Boolean
-        get() = (!syncedLyrics.isNullOrBlank() && hasEnhancedWordTiming(syncedLyrics)) ||
-            (!lyricsfile.isNullOrBlank() && hasWordSync != false &&
-                LyricsfileParser.toEnhancedLrc(lyricsfile)?.let(::hasEnhancedWordTiming) == true)
+        get() {
+            cachedHasWordSynced?.let { return it }
+            val computed = when {
+                !lyricsfile.isNullOrBlank() && hasWordSync == true -> true
+                !syncedLyrics.isNullOrBlank() && hasEnhancedWordTiming(syncedLyrics) -> true
+                !lyricsfile.isNullOrBlank() && hasWordSync == null ->
+                    preferredLyricsContent()?.let(::hasEnhancedWordTiming) == true
+                else -> false
+            }
+            cachedHasWordSynced = computed
+            return computed
+        }
 
     val hasSyncedContent: Boolean
         get() = !lyricsfile.isNullOrBlank() || hasWordSync == true || !syncedLyrics.isNullOrBlank()
 
-    internal fun preferredLyricsContent(): String? =
-        lyricsfile
+    internal fun preferredLyricsContent(): String? {
+        // Gson uses Unsafe.allocateInstance(), leaving @Transient fields null instead of running
+        // Kotlin field initializers; treat null as uncomputed and use EMPTY_SENTINEL for cached null.
+        val cached = cachedPreferredContent
+        if (cached != null) {
+            return if (cached === EMPTY_SENTINEL) null else cached as String
+        }
+        val computed = lyricsfile
             ?.takeIf { hasWordSync != false }
             ?.let(LyricsfileParser::toEnhancedLrc)
             ?: syncedLyrics?.takeIf { it.isNotBlank() }
             ?: plainLyrics?.takeIf { it.isNotBlank() }
+        cachedPreferredContent = computed ?: EMPTY_SENTINEL
+        return computed
+    }
 
     companion object {
+        private val EMPTY_SENTINEL = Any()
         // Matches a word timing tag followed by non-whitespace text on the same line, excluding
         // bare trailing end-time tags like `<00:12.80>` at the end of a single-timed line.
         private val WORD_TIMING_START_TAG_REGEX = Regex("""<(\d{1,3}:\d{2}(?:[.:]\d{1,3})?)>[^<\r\n]*?\S""")

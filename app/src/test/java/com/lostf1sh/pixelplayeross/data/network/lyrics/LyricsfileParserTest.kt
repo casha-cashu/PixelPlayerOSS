@@ -94,4 +94,169 @@ class LyricsfileParserTest {
         assertThat(synced[1].line).isEmpty()
         assertThat(synced[2].line).isEqualTo("Line 2")
     }
+
+    @Test
+    fun `fast parser handles double quotes, escaped quotes, apostrophes, and colons`() {
+        val lyricsfile = """
+            version: "1.0"
+            metadata:
+              title: "Mixed: quotes"
+            lines:
+              - text: 'I''m here: "now"'
+                start_ms: 1000
+                end_ms: 2500
+                words:
+                  - text: "I'm "
+                    start_ms: 1000
+                    end_ms: 1300
+                  - text: "here: "
+                    start_ms: 1300
+                    end_ms: 1800
+                  - text: "\"now\""
+                    start_ms: 1800
+                    end_ms: 2500
+        """.trimIndent()
+
+        val enhancedLrc = LyricsfileParser.toEnhancedLrc(lyricsfile)
+        val parsed = LyricsUtils.parseLyrics(enhancedLrc)
+
+        assertThat(parsed.synced).hasSize(1)
+        assertThat(parsed.synced!!.single().line).isEqualTo("I'm here: \"now\"")
+        assertThat(parsed.synced!!.single().words!!.map { it.time })
+            .containsExactly(1000, 1300, 1800).inOrder()
+    }
+
+    @Test
+    fun `exotic yaml with block scalar falls back to SnakeYAML cleanly`() {
+        val lyricsfile = """
+            version: '1.0'
+            lines:
+              - text: |
+                  Fallback line
+                start_ms: 1200
+                end_ms: 3000
+        """.trimIndent()
+
+        val enhancedLrc = LyricsfileParser.toEnhancedLrc(lyricsfile)
+        val parsed = LyricsUtils.parseLyrics(enhancedLrc)
+
+        assertThat(parsed.synced).hasSize(1)
+        assertThat(parsed.synced!!.single().time).isEqualTo(1200)
+        assertThat(parsed.synced!!.single().line).contains("Fallback line")
+    }
+
+    @Test
+    fun `LrcLibResponse fast-paths hasWordSyncedContent and caches preferredLyricsContent`() {
+        val wordSynced = LrcLibResponse(
+            id = 1,
+            name = "jeans",
+            artistName = "2hollis",
+            albumName = "boy",
+            duration = 181.0,
+            plainLyrics = "plain",
+            syncedLyrics = "[00:01.00]plain",
+            lyricsfile = "version: '2.0'\nlines:\n  - text: ignored\n    start_ms: 0",
+            hasWordSync = true
+        )
+        // Fast path returns true from hasWordSync=true without failing on YAML parsing
+        assertThat(wordSynced.hasWordSyncedContent).isTrue()
+
+        val lineOnly = LrcLibResponse(
+            id = 2,
+            name = "jeans",
+            artistName = "2hollis",
+            albumName = "boy",
+            duration = 181.0,
+            plainLyrics = "plain",
+            syncedLyrics = "[00:01.00]Hello",
+            lyricsfile = """
+                version: '1.0'
+                lines:
+                  - text: Hello
+                    start_ms: 1000
+                    end_ms: 2000
+            """.trimIndent(),
+            hasWordSync = null
+        )
+        assertThat(lineOnly.hasWordSyncedContent).isFalse()
+        val first = lineOnly.preferredLyricsContent()
+        val second = lineOnly.preferredLyricsContent()
+        assertThat(first).isEqualTo("[00:01.00]Hello")
+        assertThat(second).isSameInstanceAs(first)
+    }
+
+    @Test
+    fun `fast parser handles zero-indented LRCLIB block YAML list items`() {
+        val lyricsfile = """
+            version: '1.0'
+            metadata:
+              title: jeans
+              artist: 2hollis
+            lines:
+            - text: Uh, only, only
+              start_ms: 13390
+              end_ms: 15063
+              words:
+              - text: 'Uh, '
+                start_ms: 13390
+              - text: 'only, '
+                start_ms: 13985
+              - text: only
+                start_ms: 14390
+            - text: Only trust two god speeds
+              start_ms: 15440
+              end_ms: 16700
+              words:
+              - text: 'Only '
+                start_ms: 15440
+              - text: 'trust '
+                start_ms: 15650
+              - text: 'two '
+                start_ms: 15900
+              - text: 'god '
+                start_ms: 16150
+              - text: speeds
+                start_ms: 16400
+            plain: |-
+              Uh, only, only
+              Only trust two god speeds
+        """.trimIndent()
+
+        val enhancedLrc = LyricsfileParser.toEnhancedLrc(lyricsfile)
+        val parsed = LyricsUtils.parseLyrics(enhancedLrc)
+
+        assertThat(enhancedLrc).isNotNull()
+        val synced = checkNotNull(parsed.synced)
+        assertThat(synced).hasSize(2)
+        assertThat(synced[0].line).isEqualTo("Uh, only, only")
+        assertThat(synced[0].words!!.map { it.time }).containsExactly(13390, 13980, 14390).inOrder()
+        assertThat(synced[1].line).isEqualTo("Only trust two god speeds")
+        assertThat(synced[1].words!!.map { it.time }).containsExactly(15440, 15650, 15900, 16150, 16400).inOrder()
+    }
+
+    @Test
+    fun `LrcLibResponse deserialized via Gson Unsafe still computes and caches preferredLyricsContent`() {
+        val json = """
+            {
+              "id": 14908756,
+              "name": "jeans",
+              "artistName": "2hollis",
+              "albumName": "boy",
+              "duration": 181.24,
+              "plainLyrics": "Only, only",
+              "syncedLyrics": "[00:13.39]Only, only",
+              "hasWordSync": false
+            }
+        """.trimIndent()
+        val parsed = com.google.gson.Gson().fromJson(json, LrcLibResponse::class.java)
+        val first = parsed.preferredLyricsContent()
+        val second = parsed.preferredLyricsContent()
+        assertThat(first).isEqualTo("[00:13.39]Only, only")
+        assertThat(second).isSameInstanceAs(first)
+
+        val emptyJson = """{"id":1,"name":"x","artistName":"y","albumName":"z","duration":10.0}"""
+        val empty = com.google.gson.Gson().fromJson(emptyJson, LrcLibResponse::class.java)
+        assertThat(empty.preferredLyricsContent()).isNull()
+        assertThat(empty.preferredLyricsContent()).isNull()
+    }
 }

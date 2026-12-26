@@ -96,6 +96,9 @@
     <string name="lyrics">Текст песни</string>
     <string name="lyrics_already_available">Текст песни уже доступен. Онлайн-поиск пропущен.</string>
     <string name="lyrics_custom_search_hint">Не удалось автоматически найти текст песни. Вы можете изменить название трека или исполнителя и выполнить поиск вручную.</string>
+    <string name="lyrics_custom_search_action">Изменить запрос</string>
+    <string name="lyrics_custom_search_title">Поиск по запросу</string>
+    <string name="lyrics_custom_search_edit_hint">Измените название трека или исполнителя для поиска текста вручную.</string>
     <string name="lyrics_embedded_already_available">Встроенный текст песни уже найден. Онлайн-поиск пропущен.</string>
     <string name="lyrics_fetch_timeout">Время ожидания истекло. Проверьте подключение к интернету.</string>
     <string name="lyrics_network_error">Ошибка сети. Проверьте подключение к интернету.</string>

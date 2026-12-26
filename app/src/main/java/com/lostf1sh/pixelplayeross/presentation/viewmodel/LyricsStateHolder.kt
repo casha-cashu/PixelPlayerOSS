@@ -14,6 +14,7 @@ import com.lostf1sh.pixelplayeross.data.repository.NoLyricsFoundException
 import com.lostf1sh.pixelplayeross.utils.LyricsImportSecurity
 import com.lostf1sh.pixelplayeross.utils.LyricsImportValidationResult
 import com.lostf1sh.pixelplayeross.utils.LyricsUtils
+import com.lostf1sh.pixelplayeross.utils.MultiLangRomanizer
 import com.lostf1sh.pixelplayeross.utils.ValidatedLyricsImport
 import java.io.File
 import javax.inject.Inject
@@ -323,7 +324,24 @@ class LyricsStateHolder @Inject constructor(
                 currentSong.id.toLongOrNull()?.let { songId ->
                     musicRepository.updateLyrics(songId, result.rawLyrics)
                 }
-                musicRepository.cacheLyrics(optimisticSong, remoteLyrics)
+                val finalLyrics = if (
+                    MultiLangRomanizer.isScriptThatNeedsRomanization(result.rawLyrics) &&
+                    remoteLyrics.synced?.any { !it.romanization.isNullOrBlank() } != true
+                ) {
+                    LyricsUtils.parseLyrics(result.rawLyrics, includeRomanization = true)
+                        .takeIf(::hasValidLyrics)
+                        ?.copy(
+                            areFromRemote = true,
+                            remoteProvider = remoteLyrics.remoteProvider
+                        )
+                        ?: remoteLyrics
+                } else {
+                    remoteLyrics
+                }
+                musicRepository.cacheLyrics(optimisticSong, finalLyrics)
+                if (finalLyrics !== remoteLyrics) {
+                    _songUpdates.emit(optimisticSong to finalLyrics)
+                }
             }
         }
     }

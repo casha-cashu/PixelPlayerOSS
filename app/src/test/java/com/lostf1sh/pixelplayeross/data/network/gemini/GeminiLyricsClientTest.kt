@@ -314,7 +314,8 @@ class GeminiLyricsClientTest {
                 lines = listOf("Hello"),
                 apiKey = "fake-key",
                 targetLanguage = "Russian",
-                preferredModel = "gemini-4-hydrogen"
+                preferredModel = "gemini-4-hydrogen",
+                useGoogleSearch = true
             )
         }
 
@@ -369,7 +370,8 @@ class GeminiLyricsClientTest {
                 lines = listOf("Hello"),
                 apiKey = fakeKey,
                 targetLanguage = "Russian",
-                preferredModel = "gemini-helium"
+                preferredModel = "gemini-helium",
+                useGoogleSearch = true
             )
         }
         assertTrue(first.isSuccess)
@@ -391,11 +393,50 @@ class GeminiLyricsClientTest {
                 lines = listOf("Hello"),
                 apiKey = fakeKey,
                 targetLanguage = "Russian",
-                preferredModel = "gemini-helium"
+                preferredModel = "gemini-helium",
+                useGoogleSearch = true
             )
         }
         assertTrue(second.isSuccess)
         assertEquals(3, seenRequests.size)
         assertFalse(seenRequests[2].third.contains("google_search"))
+    }
+
+    @Test
+    fun translateAndRomanize_defaultSkipsGoogleSearchToolAndPromptHint() {
+        val seenBodies = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                seenBodies.add(buf.readUtf8())
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        """{"candidates":[{"content":{"parts":[{"text":"[{\"original\":\"Hello\",\"romanized\":\"Hello\",\"translated\":\"Привет\"}]"}]}}]}"""
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            }
+            .build()
+        val testClient = GeminiLyricsClient(mockHttp, gson)
+
+        val result = kotlinx.coroutines.runBlocking {
+            testClient.translateAndRomanize(
+                lines = listOf("Hello"),
+                apiKey = "fake-default-key",
+                targetLanguage = "Russian",
+                preferredModel = "gemini-helium"
+            )
+        }
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, seenBodies.size)
+        assertFalse(seenBodies[0].contains("google_search"))
+        assertFalse(seenBodies[0].contains("use Google Search"))
     }
 }

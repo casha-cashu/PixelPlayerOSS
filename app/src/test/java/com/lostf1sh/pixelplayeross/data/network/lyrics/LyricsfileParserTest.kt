@@ -259,4 +259,22 @@ class LyricsfileParserTest {
         assertThat(empty.preferredLyricsContent()).isNull()
         assertThat(empty.preferredLyricsContent()).isNull()
     }
+
+    @Test
+    fun `rawContentFingerprint distinguishes payloads without parsing YAML`() {
+        val yamlA = LrcLibResponse(
+            id = 1, name = "a", artistName = "b", albumName = "c", duration = 100.0,
+            plainLyrics = null, syncedLyrics = null,
+            lyricsfile = "version: '9.9'\nlines: [invalid_a]"
+        )
+        val yamlB = yamlA.copy(lyricsfile = "version: '9.9'\nlines: [invalid_b]")
+        val syncedOnly = yamlA.copy(lyricsfile = null, syncedLyrics = "[00:01.00]Line")
+        val plainOnly = yamlA.copy(lyricsfile = null, syncedLyrics = null, plainLyrics = "Plain")
+        val empty = yamlA.copy(lyricsfile = null, syncedLyrics = null, plainLyrics = null)
+
+        assertThat(yamlA.rawContentFingerprint()).isNotEqualTo(yamlB.rawContentFingerprint())
+        assertThat(syncedOnly.rawContentFingerprint()).isEqualTo("[00:01.00]Line".hashCode())
+        assertThat(plainOnly.rawContentFingerprint()).isEqualTo("Plain".hashCode())
+        assertThat(empty.rawContentFingerprint()).isEqualTo(0)
+    }
 }

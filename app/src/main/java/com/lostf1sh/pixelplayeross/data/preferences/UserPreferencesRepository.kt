@@ -276,6 +276,7 @@ constructor(
         val GEMINI_LYRICS_ENABLED = booleanPreferencesKey("gemini_lyrics_enabled")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val GEMINI_LYRICS_SEND_AUDIO = booleanPreferencesKey("gemini_lyrics_send_audio")
+        val GEMINI_LYRICS_GOOGLE_SEARCH = booleanPreferencesKey("gemini_lyrics_google_search")
 
         val IS_GENRE_GRID_VIEW = booleanPreferencesKey("is_genre_grid_view")
 
@@ -827,6 +828,16 @@ constructor(
     suspend fun setGeminiLyricsSendAudio(enabled: Boolean) {
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.GEMINI_LYRICS_SEND_AUDIO] = enabled
+        }
+    }
+
+    val geminiLyricsGoogleSearchFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.GEMINI_LYRICS_GOOGLE_SEARCH] ?: false
+    }
+
+    suspend fun setGeminiLyricsGoogleSearch(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.GEMINI_LYRICS_GOOGLE_SEARCH] = enabled
         }
     }
 

@@ -503,6 +503,7 @@ fun LyricsSheet(
     }
 
     var showFetchLyricsDialog by remember { mutableStateOf(false) }
+    var manualFetchRequested by remember(currentSong?.id) { mutableStateOf(false) }
     var resetTriggeredForSongId by remember { mutableStateOf<String?>(null) }
     var showSaveLyricsDialog by remember { mutableStateOf(false) }
     var showSyncControls by remember { mutableStateOf(false) }
@@ -586,19 +587,23 @@ fun LyricsSheet(
     LaunchedEffect(isVisible, currentSong?.id, lyrics, isLoadingLyrics, lyricsSearchUiState) {
         if (!isVisible) {
             showFetchLyricsDialog = false
+            manualFetchRequested = false
             return@LaunchedEffect
         }
         if (showFetchLyricsDialog && lyricsSearchUiState is LyricsSearchUiState.Success) {
             showFetchLyricsDialog = false
+            manualFetchRequested = false
             onDismissLyricsSearch()
             return@LaunchedEffect
         }
         val activeSongId = currentSong?.id
         if (lyrics != null) {
-            if (showFetchLyricsDialog) {
-                onDismissLyricsSearch()
+            if (!manualFetchRequested) {
+                if (showFetchLyricsDialog) {
+                    onDismissLyricsSearch()
+                }
+                showFetchLyricsDialog = false
             }
-            showFetchLyricsDialog = false
             resetTriggeredForSongId = null
         } else if (activeSongId != null && !isLoadingLyrics) {
             if (resetTriggeredForSongId != null && resetTriggeredForSongId != activeSongId) {
@@ -620,15 +625,18 @@ fun LyricsSheet(
             FetchLyricsDialog(
                 uiState = lyricsSearchUiState,
                 currentSong = currentSong,
-                onConfirm = onSearchLyrics,
+                defaultForcePickResults = manualFetchRequested,
+                onConfirm = { forcePick -> onSearchLyrics(forcePick || manualFetchRequested) },
                 onPickResult = { result ->
                     showFetchLyricsDialog = false
+                    manualFetchRequested = false
                     onPickResult(result)
                     onDismissLyricsSearch()
                 },
                 onManualSearch = onManualSearch,
                 onDismiss = {
                     showFetchLyricsDialog = false
+                    manualFetchRequested = false
                     onDismissLyricsSearch()
                     if (lyrics == null && !isLoadingLyrics) {
                         onBackClick()
@@ -1141,6 +1149,11 @@ fun LyricsSheet(
                         )
                     },
                     onTranslateViaAi = onTranslateViaAi,
+                    onSearchOtherLyrics = {
+                        onDismissLyricsSearch()
+                        manualFetchRequested = true
+                        showFetchLyricsDialog = true
+                    },
                     onResetImportedLyrics = {
                         resetTriggeredForSongId = currentSong?.id
                         showFetchLyricsDialog = false

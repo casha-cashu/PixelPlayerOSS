@@ -45,6 +45,9 @@ data class LrcLibResponse(
     val hasSyncedContent: Boolean
         get() = !lyricsfile.isNullOrBlank() || hasWordSync == true || !syncedLyrics.isNullOrBlank()
 
+    internal fun rawContentFingerprint(): Int =
+        lyricsfile?.hashCode() ?: syncedLyrics?.hashCode() ?: plainLyrics?.hashCode() ?: 0
+
     internal fun preferredLyricsContent(): String? {
         // Gson uses Unsafe.allocateInstance(), leaving @Transient fields null instead of running
         // Kotlin field initializers; treat null as uncomputed and use EMPTY_SENTINEL for cached null.

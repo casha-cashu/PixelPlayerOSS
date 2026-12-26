@@ -71,6 +71,7 @@ import kotlinx.collections.immutable.ImmutableList
 fun FetchLyricsDialog(
     uiState: LyricsSearchUiState,
     currentSong: Song?,
+    defaultForcePickResults: Boolean = false,
     onConfirm: (Boolean) -> Unit,
     onPickResult: (LyricsSearchResult) -> Unit,
     onManualSearch: (String, String?) -> Unit,
@@ -79,7 +80,9 @@ fun FetchLyricsDialog(
 ) {
     if (uiState is LyricsSearchUiState.Success) return
 
-    var forcePickResults by rememberSaveable { mutableStateOf(false) }
+    var forcePickResults by rememberSaveable(currentSong?.id, defaultForcePickResults) {
+        mutableStateOf(defaultForcePickResults)
+    }
     val normalizedArtist = remember(currentSong?.id, currentSong?.displayArtist) {
         currentSong?.displayArtist
             ?.takeIf { it.isNotBlank() }

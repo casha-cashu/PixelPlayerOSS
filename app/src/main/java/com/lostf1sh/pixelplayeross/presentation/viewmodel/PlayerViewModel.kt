@@ -2574,8 +2574,10 @@ class PlayerViewModel @Inject constructor(
                 currentSong?.mimeType?.contains("flac", ignoreCase = true) == true ||
                 currentSong?.path?.endsWith(".flac", ignoreCase = true) == true
 
+            val inherited = if (canInheritCurrent) current else null
+
             val resolvedBitrate = compatibleFormat?.bitrate?.takeIf { it > 0 }
-                ?: (if (canInheritCurrent) current?.bitrate else null)
+                ?: inherited?.bitrate
                 ?: (if (isFlac) currentSong?.bitrate?.takeIf { it > 0 } else null)
 
             val metadata = PlaybackAudioMetadata(
@@ -2583,11 +2585,11 @@ class PlayerViewModel @Inject constructor(
                 mimeType = newMime,
                 bitrate = resolvedBitrate,
                 sampleRate = compatibleFormat?.sampleRate?.takeIf { it > 0 }
-                    ?: if (canInheritCurrent) current?.sampleRate else null,
+                    ?: inherited?.sampleRate,
                 channelCount = compatibleFormat?.channelCount?.takeIf { it > 0 }
-                    ?: if (canInheritCurrent) current?.channelCount else null,
+                    ?: inherited?.channelCount,
                 bitDepth = compatibleFormat?.pcmEncoding?.let(::extractBitDepthFromPcmEncoding)
-                    ?: if (canInheritCurrent) current?.bitDepth else null
+                    ?: inherited?.bitDepth
             )
 
             _playbackAudioMetadata.value = metadata

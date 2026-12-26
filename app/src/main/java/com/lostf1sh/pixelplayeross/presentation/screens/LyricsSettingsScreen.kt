@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.RadioButton
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.Slider
@@ -175,7 +176,7 @@ fun LyricsSettingsScreen(
         if (highlightPending && !highlightKey.isNullOrBlank()) {
             delay(200)
             val targetIndex = when (highlightKey) {
-                "item_gemini_api_key", "item_gemini_model" -> 1
+                "item_gemini_api_key", "item_gemini_model", "item_gemini_send_audio", "item_gemini_google_search" -> 1
                 "item_lyrics_source_priority", "item_lyrics_reset_imported" -> 2
                 else -> 0
             }
@@ -350,6 +351,17 @@ fun LyricsSettingsScreen(
                             Icon(Icons.Rounded.GraphicEq, null, tint = MaterialTheme.colorScheme.secondary)
                         },
                         modifier = Modifier.settingHighlight("item_gemini_send_audio", highlightKey)
+                    )
+
+                    SwitchSettingItem(
+                        title = stringResource(R.string.setcat_gemini_google_search_title),
+                        subtitle = stringResource(R.string.setcat_gemini_google_search_subtitle),
+                        checked = uiState.geminiLyricsGoogleSearch,
+                        onCheckedChange = settingsViewModel::setGeminiLyricsGoogleSearch,
+                        leadingIcon = {
+                            Icon(Icons.Rounded.TravelExplore, null, tint = MaterialTheme.colorScheme.secondary)
+                        },
+                        modifier = Modifier.settingHighlight("item_gemini_google_search", highlightKey)
                     )
                 }
             }

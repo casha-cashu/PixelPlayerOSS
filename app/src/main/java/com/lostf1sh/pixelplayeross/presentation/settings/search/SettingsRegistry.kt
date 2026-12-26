@@ -336,6 +336,50 @@ object SettingsRegistry {
                 type = SettingType.NAVIGABLE_CARD,
                 keywordsStatic = listOf("reset lyrics", "imported lyrics", "clear", "remove", "delete lyrics")
             ),
+            SettingSpec(
+                id = "gemini_api_key",
+                itemKey = "item_gemini_api_key",
+                titleRes = R.string.setcat_gemini_api_key_title,
+                subtitleRes = R.string.setcat_gemini_api_key_not_configured,
+                category = SettingsCategory.PLAYBACK,
+                subscreenRoute = Screen.LyricsSettings.createRoute(),
+                type = SettingType.NAVIGABLE_CARD,
+                keywordsStatic = listOf("gemini", "api key", "ai", "translate", "translation", "romanization")
+            ),
+            SettingSpec(
+                id = "gemini_model",
+                itemKey = "item_gemini_model",
+                titleRes = R.string.setcat_gemini_model_title,
+                subtitleRes = R.string.setcat_gemini_model_subtitle,
+                category = SettingsCategory.PLAYBACK,
+                subscreenRoute = Screen.LyricsSettings.createRoute(),
+                type = SettingType.NAVIGABLE_CARD,
+                keywordsStatic = listOf("gemini", "model", "ai", "helium", "hydrogen", "flash")
+            ),
+            SettingSpec(
+                id = "gemini_send_audio",
+                itemKey = "item_gemini_send_audio",
+                titleRes = R.string.setcat_gemini_send_audio_title,
+                subtitleRes = R.string.setcat_gemini_send_audio_subtitle,
+                category = SettingsCategory.PLAYBACK,
+                subscreenRoute = Screen.LyricsSettings.createRoute(),
+                type = SettingType.SWITCH,
+                keywordsStatic = listOf("gemini", "audio", "upload", "tempo", "vocals", "singable", "translation"),
+                getValue = { it.geminiLyricsSendAudio },
+                onToggle = { viewModel, checked -> viewModel.setGeminiLyricsSendAudio(checked) }
+            ),
+            SettingSpec(
+                id = "gemini_google_search",
+                itemKey = "item_gemini_google_search",
+                titleRes = R.string.setcat_gemini_google_search_title,
+                subtitleRes = R.string.setcat_gemini_google_search_subtitle,
+                category = SettingsCategory.PLAYBACK,
+                subscreenRoute = Screen.LyricsSettings.createRoute(),
+                type = SettingType.SWITCH,
+                keywordsStatic = listOf("gemini", "google search", "web search", "grounding", "429", "quota", "translation"),
+                getValue = { it.geminiLyricsGoogleSearch },
+                onToggle = { viewModel, checked -> viewModel.setGeminiLyricsGoogleSearch(checked) }
+            ),
 
             // --- ACCOUNTS (grouped under Library) ---
             SettingSpec(

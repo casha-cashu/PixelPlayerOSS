@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -72,6 +73,7 @@ fun LyricsMoreBottomSheet(
     canCopyLyrics: Boolean = false,
     onCopyLyrics: () -> Unit = {},
     onTranslateViaAi: () -> Unit = {},
+    onSearchOtherLyrics: (() -> Unit)? = null,
     onResetImportedLyrics: () -> Unit,
     onToggleSyncControls: () -> Unit,
     isImmersiveTemporarilyDisabled: Boolean,
@@ -181,6 +183,31 @@ fun LyricsMoreBottomSheet(
                             leadingIconColor = contentColor
                         )
                     )
+
+                    if (onSearchOtherLyrics != null) {
+                        ListItem(
+                            content = { Text(stringResource(R.string.lyrics_more_search_other_lyrics)) },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(itemBackgroundColor)
+                                .clickable {
+                                    onDismissRequest()
+                                    onSearchOtherLyrics()
+                                },
+                            colors = ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                                headlineColor = contentColor,
+                                leadingIconColor = contentColor
+                            )
+                        )
+                    }
                 }
                 // Copyable lyrics imply lyrics != null, so this row always sits between
                 // Save and Reset.

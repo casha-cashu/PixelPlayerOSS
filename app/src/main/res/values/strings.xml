@@ -71,6 +71,7 @@
     <string name="no_lyrics_to_save">No lyrics available to save</string>
     <string name="reset_imported_lyrics">Reset imported lyrics</string>
     <string name="lyrics_translate_via_ai">Translate via AI</string>
+    <string name="lyrics_more_search_other_lyrics">Search other lyrics</string>
     <string name="lyrics_translate_already_translated">These lyrics already have a translation</string>
     <string name="lyrics_translate_progress">Translating lyrics...</string>
     <string name="lyrics_translate_success">Lyrics translated successfully!</string>
@@ -336,6 +337,8 @@
     <string name="setcat_gemini_model_subtitle">Choose AI model for lyrics translation and romanization</string>
     <string name="setcat_gemini_send_audio_title">Send track audio to AI</string>
     <string name="setcat_gemini_send_audio_subtitle">Lets Gemini listen to tempo and vocals for better singable translations (uploads song file, uses more data &amp; tokens)</string>
+    <string name="setcat_gemini_google_search_title">Google Search during translation</string>
+    <string name="setcat_gemini_google_search_subtitle">Lets Gemini search the web for slang, idioms, and track meaning (requires Google Search quota on your API key)</string>
     <string name="dialog_gemini_model_title">Select Gemini Model</string>
     <string name="dialog_gemini_model_custom_hint">Or enter custom model name…</string>
     <string name="gemini_model_fastest">Fastest</string>

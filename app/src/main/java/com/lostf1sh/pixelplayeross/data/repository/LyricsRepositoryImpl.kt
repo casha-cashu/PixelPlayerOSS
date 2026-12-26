@@ -781,7 +781,7 @@ class LyricsRepositoryImpl @Inject constructor(
                 externalJob.cancel()
                 batchChannel.close()
                 collected.distinctBy {
-                    "${it.providerName.orEmpty()}:${it.id}:${it.preferredLyricsContent()?.hashCode() ?: 0}"
+                    "${it.providerName.orEmpty()}:${it.id}:${it.rawContentFingerprint()}"
                 }
             }
 
@@ -881,7 +881,6 @@ class LyricsRepositoryImpl @Inject constructor(
         if (!hasLyrics(response) || response.duration <= 0.0) return null
         if (!variantDescriptorsCompatible(song, response)) return null
 
-        val hasWordSynced = response.hasWordSyncedContent
         val hasSynced = hasSyncedLyrics(response)
         val durationTolerance = remoteDurationToleranceSeconds(songDurationSeconds, hasSynced, mode)
         val durationDiff = abs(response.duration - songDurationSeconds)
@@ -891,6 +890,7 @@ class LyricsRepositoryImpl @Inject constructor(
         val artistScore = artistMatchScore(song.displayArtist, response.artistName)
         if (!isUnknownArtist(song.displayArtist) && artistScore == null) return null
 
+        val hasWordSynced = response.hasWordSyncedContent
         val durationScore = (durationTolerance - durationDiff).coerceAtLeast(0.0).toInt()
         val syncedScore = when {
             hasWordSynced -> 25
@@ -1691,7 +1691,7 @@ class LyricsRepositoryImpl @Inject constructor(
             } ?: (emptyList<LrcLibResponse>() to emptyList<LrcLibResponse>())
 
             val uniqueResults = (lrclibResults + externalResults + cachedResponses).distinctBy {
-                "${it.providerName.orEmpty()}:${it.id}:${it.preferredLyricsContent()?.hashCode() ?: 0}"
+                "${it.providerName.orEmpty()}:${it.id}:${it.rawContentFingerprint()}"
             }
             if (uniqueResults.isNotEmpty()) {
                 writePickerSearchCache(cacheKey, uniqueResults)
@@ -1796,7 +1796,7 @@ class LyricsRepositoryImpl @Inject constructor(
             } ?: (emptyList<LrcLibResponse>() to emptyList<LrcLibResponse>())
 
             val responses = (lrclibResponses + externalResponses + cachedResponses).distinctBy {
-                "${it.providerName.orEmpty()}:${it.id}:${it.preferredLyricsContent()?.hashCode() ?: 0}"
+                "${it.providerName.orEmpty()}:${it.id}:${it.rawContentFingerprint()}"
             }
             if (responses.isNotEmpty()) {
                 writePickerSearchCache(cacheKey, responses)
@@ -2164,6 +2164,8 @@ class LyricsRepositoryImpl @Inject constructor(
             val preferredModel = GeminiLyricsClient.normalizeModelName(userPreferencesRepository.geminiModelFlow.first())
             val sendAudio = runCatching { userPreferencesRepository.geminiLyricsSendAudioFlow.first() }
                 .getOrDefault(false)
+            val useGoogleSearch = runCatching { userPreferencesRepository.geminiLyricsGoogleSearchFlow.first() }
+                .getOrDefault(false)
             val trackContext = GeminiTrackContext(
                 title = song.title,
                 artist = song.displayArtist,
@@ -2182,7 +2184,8 @@ class LyricsRepositoryImpl @Inject constructor(
                     targetLanguage = resolvedTargetLanguage,
                     preferredModel = preferredModel,
                     trackContext = trackContext,
-                    sendAudio = sendAudio
+                    sendAudio = sendAudio,
+                    useGoogleSearch = useGoogleSearch
                 )
                 if (result.isFailure) {
                     val ex = result.exceptionOrNull() ?: IOException("Gemini translation failed")

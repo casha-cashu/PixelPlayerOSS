@@ -179,6 +179,7 @@
     <string name="previous_track">Предыдущий трек</string>
     <string name="reset_imported_lyrics">Сбросить импортированный текст</string>
     <string name="lyrics_translate_via_ai">Перевести через ИИ</string>
+    <string name="lyrics_more_search_other_lyrics">Найти другой текст</string>
     <string name="lyrics_translate_already_translated">Для этого текста уже есть перевод</string>
     <string name="lyrics_translate_progress">Перевод текста песни...</string>
     <string name="lyrics_translate_success">Текст песни успешно переведён!</string>
@@ -289,6 +290,8 @@
     <string name="setcat_gemini_model_subtitle">Выбор модели ИИ для перевода и романизации</string>
     <string name="setcat_gemini_send_audio_title">Отправлять аудио трека в ИИ</string>
     <string name="setcat_gemini_send_audio_subtitle">Позволяет Gemini слышать ритм и вокал для более певучего перевода (загружает файл трека, тратит больше трафика и токенов)</string>
+    <string name="setcat_gemini_google_search_title">Веб-поиск при переводе</string>
+    <string name="setcat_gemini_google_search_subtitle">Позволяет Gemini искать в сети сленг, отсылки и смысл трека (требуется квота Google Search на API-ключе)</string>
     <string name="dialog_gemini_model_title">Выбор модели Gemini</string>
     <string name="dialog_gemini_model_custom_hint">Или введите название модели…</string>
     <string name="gemini_model_fastest">Самая быстрая</string>

@@ -111,7 +111,8 @@ class GeminiLyricsClient @Inject constructor(
         targetLanguage: String = "English",
         preferredModel: String? = null,
         trackContext: GeminiTrackContext? = null,
-        sendAudio: Boolean = false
+        sendAudio: Boolean = false,
+        useGoogleSearch: Boolean = false
     ): Result<List<GeminiLyricItem>> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             Timber.tag(TAG).e("Gemini API key is blank")
@@ -121,10 +122,11 @@ class GeminiLyricsClient @Inject constructor(
             return@withContext Result.success(emptyList())
         }
 
-        val preparedAudio = if (sendAudio && !trackContext?.audioFilePath.isNullOrBlank()) {
+        val audioFilePath = trackContext?.audioFilePath?.takeIf { it.isNotBlank() }
+        val preparedAudio = if (sendAudio && audioFilePath != null) {
             runCatching {
                 prepareAudioPart(
-                    file = File(trackContext!!.audioFilePath!!),
+                    file = File(audioFilePath),
                     rawMimeType = trackContext.mimeType,
                     apiKey = apiKey
                 )
@@ -135,11 +137,16 @@ class GeminiLyricsClient @Inject constructor(
             null
         }
 
+        val apiKeyHash = apiKey.hashCode()
+        var allowGoogleSearch = useGoogleSearch &&
+            (googleSearchCooldownUntilMs[apiKeyHash] ?: 0L) <= System.currentTimeMillis()
+
         val prompt = buildPrompt(
             lines = lines,
             targetLanguage = targetLanguage,
             trackContext = trackContext,
-            hasAudioAttached = preparedAudio != null
+            hasAudioAttached = preparedAudio != null,
+            includeGoogleSearchHint = allowGoogleSearch
         )
 
         var lastError: Throwable? = null
@@ -152,9 +159,6 @@ class GeminiLyricsClient @Inject constructor(
                 if (model != normalizedPref) add(model)
             }
         }
-
-        val apiKeyHash = apiKey.hashCode()
-        var allowGoogleSearch = (googleSearchCooldownUntilMs[apiKeyHash] ?: 0L) <= System.currentTimeMillis()
 
         try {
             for (model in modelsToTry) {
@@ -304,7 +308,8 @@ class GeminiLyricsClient @Inject constructor(
         lines: List<String>,
         targetLanguage: String,
         trackContext: GeminiTrackContext? = null,
-        hasAudioAttached: Boolean = false
+        hasAudioAttached: Boolean = false,
+        includeGoogleSearchHint: Boolean = true
     ): String {
         val numberedLines = lines.mapIndexed { index, line ->
             "[$index] $line"
@@ -330,10 +335,15 @@ class GeminiLyricsClient @Inject constructor(
             ""
         }
 
+        val searchHint = if (includeGoogleSearchHint) {
+            "If helpful, use Google Search to verify slang, idioms, cultural references, proper nouns, anime/pop-culture allusions, or the official meaning of this track.\n"
+        } else {
+            ""
+        }
+
         return """
             You are an expert song lyricist, poetic translator, and phonetic romanizer.
-            ${contextBlock}${audioNote}If helpful, use Google Search to verify slang, idioms, cultural references, proper nouns, anime/pop-culture allusions, or the official meaning of this track.
-            Given the numbered lyric lines below, return ONLY a valid JSON array matching the exact same number of items and sequence (no prose outside the JSON array).
+            ${contextBlock}${audioNote}${searchHint}Given the numbered lyric lines below, return ONLY a valid JSON array matching the exact same number of items and sequence (no prose outside the JSON array).
             For each line provide:
             - "original": the exact input line text (without the numeric prefix)
             - "romanized": accurate phonetic Latin romanization (Romaji for Japanese, Pinyin for Chinese, Revised Romanization for Korean, Latin transliteration for Cyrillic/Greek/Arabic/Hebrew/Hindi/etc.). If the line is already in Latin script or purely instrumental, repeat the original line.
